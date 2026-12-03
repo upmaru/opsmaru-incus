@@ -4,6 +4,21 @@
 
 ### Fixed
 
+- **Raw SFTP/NBD upgrades on other Ranch transports and half-close.** The
+  raw relay matched only `:ssl` and `:tcp` socket messages, so behind a
+  Cowboy listener on `Teals.Ranch` it forwarded nothing and ended `idle`
+  (`incus file push` moved 0 bytes). It now reads the caller socket's tags
+  from the transport's `messages/0`. A caller's read EOF that leaves the
+  socket writable (`ranch_tcp` FIN, teals's `{:teals_read_closed, socket}`
+  for a TLS `close_notify`) ends only the client-to-backend direction: the
+  backend sees EOF and its answer still reaches the caller. `ranch_ssl`
+  behaviour is unchanged, because OTP `:ssl` ends the connection on
+  `close_notify`.
+- **Half-close drain no longer cuts an active direction.** After one
+  direction ended, the other was cut a fixed `min(connection timeout,
+  idle_timeout)` after that EOF even while it was still moving data. That
+  bound is now one of inactivity, starting at the first EOF and refreshed
+  by data; `idle_timeout`, revocation and `max_lifetime` still apply.
 - **Exec opens its control channel first.** `Session.exec/3` (and with it
   `collect/4`, `run/7` and the exec operation) opened the `control`
   WebSocket after fds 0 to 2. Incus starts the command once the stdio

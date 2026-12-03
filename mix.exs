@@ -90,6 +90,9 @@ defmodule OpsmaruIncus.MixProject do
       {:plug, "~> 1.16", optional: true},
       {:cowboy, "~> 2.12", optional: true},
       {:plug_cowboy, "~> 2.7", only: :test},
+      # A half-close TLS 1.3 Ranch transport the raw relay is verified on.
+      # Hosts that want half-close bring it themselves.
+      {:teals, "~> 0.1", only: :test},
       # Validates the operation documents and builds the release cassette. Never a
       # runtime dependency: the documents are plain data and consumers do not
       # fetch it.

@@ -325,8 +325,8 @@ if Code.ensure_loaded?(:cowboy_req) do
     end
 
     defp run(state, client, transport, buffer) do
-      backend = state.backend
-      frontend = %{socket: client, transport: transport}
+      backend = Map.put(state.backend, :tags, backend_tags(state.backend.transport))
+      frontend = %{socket: client, transport: transport, tags: tags(transport.messages())}
       writers = %{to_backend: writer(backend, state), to_client: writer(frontend, state)}
 
       try do
@@ -346,6 +346,7 @@ if Code.ensure_loaded?(:cowboy_req) do
 
         state =
           Map.merge(state, %{
+            backend: backend,
             frontend: frontend,
             writers: writers,
             pending: MapSet.new(),
@@ -354,7 +355,7 @@ if Code.ensure_loaded?(:cowboy_req) do
             received: 0,
             written: 0,
             last_activity: now(),
-            drain_deadline: nil
+            drain_from: nil
           })
 
         with :ok <- Lease.check(state.lease),
@@ -434,12 +435,14 @@ if Code.ensure_loaded?(:cowboy_req) do
     defp receive_data(state) do
       client = state.frontend.socket
       backend = state.backend.socket
+      %{data: client_data, closed: client_closed, error: client_error} = state.frontend.tags
+      %{data: backend_data, closed: backend_closed, error: backend_error} = state.backend.tags
 
       receive do
-        {tag, ^client, bytes} when tag in [:tcp, :ssl] ->
+        {^client_data, ^client, bytes} ->
           receive_bytes(state, :to_backend, bytes)
 
-        {tag, ^backend, bytes} when tag in [:tcp, :ssl] ->
+        {^backend_data, ^backend, bytes} ->
           receive_bytes(state, :to_client, bytes)
 
         {:written, direction, :ok} ->
@@ -457,16 +460,21 @@ if Code.ensure_loaded?(:cowboy_req) do
         {:shutdown, direction, _} ->
           relay(%{state | pending: MapSet.delete(state.pending, {:shutdown, direction})})
 
-        {tag, ^client} when tag in [:tcp_closed, :ssl_closed] ->
-          relay(eof(state, :to_backend, tag))
+        # A half-close transport (teals) reports the caller's TLS close_notify
+        # as read EOF; the socket can still be written.
+        {:teals_read_closed, ^client} ->
+          relay(eof(state, :to_backend, :read))
 
-        {tag, ^backend} when tag in [:tcp_closed, :ssl_closed] ->
-          relay(eof(state, :to_client, tag))
+        {^client_closed, ^client} ->
+          relay(eof(state, :to_backend, ended(client_closed)))
 
-        {tag, ^client, _} when tag in [:tcp_error, :ssl_error] ->
+        {^backend_closed, ^backend} ->
+          relay(eof(state, :to_client, ended(backend_closed)))
+
+        {^client_error, ^client, _} ->
           interrupt(state, :caller_closed)
 
-        {tag, _, _} when tag in [:tcp_error, :ssl_error] ->
+        {^backend_error, ^backend, _} ->
           interrupt(state, :backend)
 
         {:gateway_stopped, _, reason} ->
@@ -523,26 +531,42 @@ if Code.ensure_loaded?(:cowboy_req) do
       state
     end
 
-    defp eof(state, direction, tag) do
-      send(Map.fetch!(state.writers, direction), {:shutdown, direction})
-
-      state = %{
-        state
-        | pending: MapSet.put(state.pending, {:shutdown, direction}),
-          drain_deadline:
-            state.drain_deadline ||
-              now() + min(state.gateway.connection.timeout, state.gateway.idle_timeout)
-      }
+    # Read EOF on one side ends the direction it feeds: writing toward the
+    # other side is shut down once queued bytes are written, and the opposite
+    # direction keeps relaying until its own EOF or the drain bound. A message
+    # that ends the whole connection (OTP TLS close_notify, teals_closed) also
+    # ends the opposite direction, which can no longer be written.
+    defp eof(state, direction, scope) do
+      {closed, opposite} =
+        if direction == :to_backend,
+          do: {:client_closed, :backend_closed},
+          else: {:backend_closed, :client_closed}
 
       state =
-        if direction == :to_backend,
-          do: %{state | client_closed: true},
-          else: %{state | backend_closed: true}
+        if Map.fetch!(state, closed) do
+          state
+        else
+          send(Map.fetch!(state.writers, direction), {:shutdown, direction})
 
-      # TLS close_notify closes both halves in OTP. Unix/TCP keeps the opposite
-      # direction available until its EOF or the finite drain deadline.
-      if tag == :ssl_closed, do: %{state | client_closed: true, backend_closed: true}, else: state
+          state
+          |> Map.put(closed, true)
+          |> Map.put(:pending, MapSet.put(state.pending, {:shutdown, direction}))
+          |> Map.put(:drain_from, state.drain_from || now())
+        end
+
+      if scope == :both, do: Map.put(state, opposite, true), else: state
     end
+
+    # With exit_on_close: false a TCP or Unix read EOF leaves writing open.
+    # OTP TLS ends the connection on close_notify; teals_closed and closed
+    # messages of other transports mean both directions have ended.
+    defp ended(:tcp_closed), do: :read
+    defp ended(_), do: :both
+
+    defp tags({data, closed, error, _passive}), do: %{data: data, closed: closed, error: error}
+
+    defp backend_tags(:ssl), do: tags({:ssl, :ssl_closed, :ssl_error, :ssl_passive})
+    defp backend_tags(:gen_tcp), do: tags({:tcp, :tcp_closed, :tcp_error, :tcp_passive})
 
     defp interrupt(state, reason) do
       Exchange.interrupt(state.exchange, reason)
@@ -555,12 +579,22 @@ if Code.ensure_loaded?(:cowboy_req) do
 
     defp expired(state), do: if(now() >= state.deadline, do: :lifetime, else: :idle)
 
+    # Once one direction has ended, the other ends after the drain bound
+    # without data moving. The bound starts at the first EOF, so a caller that
+    # was quiet before half-closing still gets its answer, and data in either
+    # direction refreshes it, so a direction still transferring is never cut
+    # by it. The idle bound and the absolute lifetime still apply.
     defp remaining(state) do
-      deadlines =
-        [state.deadline, state.last_activity + state.gateway.idle_timeout, state.drain_deadline]
-        |> Enum.reject(&is_nil/1)
+      idle = state.last_activity + state.gateway.idle_timeout
 
-      max(0, Enum.min(deadlines) - now())
+      drain =
+        if state.drain_from,
+          do:
+            max(state.last_activity, state.drain_from) +
+              min(state.gateway.connection.timeout, state.gateway.idle_timeout),
+          else: idle
+
+      max(0, Enum.min([state.deadline, idle, drain]) - now())
     end
 
     defp setopts(%{transport: :gen_tcp, socket: socket}, opts), do: :inet.setopts(socket, opts)

@@ -639,7 +639,7 @@ Each direction has one writer and at most one outstanding read delivery. A read
 is rearmed only after its bytes are written, so slow peers exert backpressure
 without an unbounded mailbox or a duplex write deadlock. Chunks use
 `max_chunk_bytes`; each direction uses the corresponding request/response byte
-budget. Writes, silence, takeover and Unix half-close drain have finite bounds
+budget. Writes, silence, takeover and half-close drain have finite bounds
 from `idle_timeout`, the backend connection timeout and the absolute
 `max_lifetime`. Lifetime starts before policy callbacks and includes connect,
 negotiation and takeover; busy traffic cannot refresh it. Expiry/revocation and
@@ -647,13 +647,40 @@ admission loss terminate even blocked reads/writes within the configured lease
 bound. Cleanup closes only local sockets/workers and never replays a request,
 opens another backend, sends operation DELETE or implies workload cancellation.
 
-TCP/Unix read EOF leaves its opposite write direction usable during finite
-drain. OTP TLS `close_notify` ends that TLS connection, so further writes on
-that peer are unavailable; this is the same explicit transport limitation as
-the native client foundation.
+The relay reads the caller's socket through the tags its Ranch transport's
+`messages/0` names, so the host listener may run on `ranch_tcp`, `ranch_ssl`
+or [`Teals.Ranch`](https://hex.pm/packages/teals). A read EOF on either side
+ends only the direction it feeds: the relay shuts down writing toward the
+other side once queued bytes are written and keeps relaying the opposite
+direction until its own EOF. What counts as a read EOF depends on the
+transport:
+
+| Caller transport | Caller ends writing | Effect |
+| --- | --- | --- |
+| `ranch_tcp` (TCP or Unix) | FIN, `{:tcp_closed, socket}` | client-to-backend ends; backend output still reaches the caller |
+| `Teals.Ranch` | TLS `close_notify`, `{:teals_read_closed, socket}` | client-to-backend ends; backend output still reaches the caller, then the gateway's `close_notify` |
+| `ranch_ssl` | TLS `close_notify`, `{:ssl_closed, socket}` | both directions end: OTP `:ssl` closes the connection, so later writes to that caller are impossible |
+
+`{:teals_closed, socket}` and errors end both directions. A backend over
+mutual HTTPS has the same OTP limitation as `ranch_ssl`; a Unix backend
+half-closes like `ranch_tcp`. To keep half-close for TLS callers (the `incus`
+and Docker CLIs end their writing with `close_notify` and wait for the
+answer), start the host listener on `Teals.Ranch` with
+`Teals.Cowboy.StreamHandler` first in `stream_handlers`; the handler reports
+client certificates to Cowboy and Plug and keeps WebSockets ending on
+`close_notify`. This library does not depend on teals at runtime.
+
+Once one direction has ended, the other ends when it has moved no data for
+the drain bound, `min(connection timeout, idle_timeout)`, counted from the
+first EOF or the last data, whichever is later. A caller that was quiet before
+half-closing therefore still gets the whole bound for the answer, and data
+refreshes it, so an answer that is still streaming after the caller's EOF is not
+cut; `idle_timeout`, revocation and `max_lifetime` still apply.
 
 `test/gateway_raw_upgrade_test.exs` records isolated fixture evidence: verified
-HTTPS gateway/backend trust, the unchanged pinned Incus v7.0.1 instance/volume
+HTTPS gateway/backend trust, `ranch_ssl` and real `Teals.Ranch` host listeners
+(the pinned raw SFTP connection half-closing with `close_notify`, the pinned
+pkg/sftp client, duplex backpressure), Unix half-close drain, the unchanged pinned Incus v7.0.1 instance/volume
 SFTP/NBD helpers and pkg/sftp binary operations, denied requests, native errors,
 coalesced bytes, duplex backpressure and lifecycle limits. The pinned Go
 `rawConn` loses bytes prefetched by net/http: official-helper greetings are

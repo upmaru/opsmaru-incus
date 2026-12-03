@@ -45,6 +45,7 @@ defmodule Opsmaru.Incus.GatewayRawUpgradeTest do
   @driver Path.expand("../.integration/incus-gateway-raw-driver", __DIR__)
   @initial <<0, 255, 128>>
   @sftp_driver Path.expand("../.integration/incus-gateway-sftp-driver", __DIR__)
+  @half_close_driver Path.expand("../.integration/incus-gateway-half-close-driver", __DIR__)
 
   setup_all do
     File.mkdir_p!(Path.dirname(@driver))
@@ -60,6 +61,15 @@ defmodule Opsmaru.Incus.GatewayRawUpgradeTest do
 
     {output, status} =
       System.cmd("mise", ["exec", "--", "go", "build", "-o", @sftp_driver, "./sftphelpers"],
+        cd: Path.expand("reference", __DIR__),
+        env: [{"GOTOOLCHAIN", "local"}],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, output
+
+    {output, status} =
+      System.cmd("mise", ["exec", "--", "go", "build", "-o", @half_close_driver, "./halfclose"],
         cd: Path.expand("reference", __DIR__),
         env: [{"GOTOOLCHAIN", "local"}],
         stderr_to_stdout: true
@@ -815,8 +825,215 @@ defmodule Opsmaru.Incus.GatewayRawUpgradeTest do
     end
   end
 
-  test "unchanged pinned pkg/sftp clients exchange binary file packets through instance and volume upgrades",
+  test "teals: simultaneous large upload and echo keep backpressure", context do
+    payload = :binary.copy(<<0, 255, 128, 13, 10>>, 400_000)
+
+    {_, connection} =
+      backend(context, fn conn ->
+        StreamBackend.write(conn, upgrade("sftp", ""))
+        echo_exact(conn, byte_size(payload))
+      end)
+
+    server = TLSIdentity.generate(context.root, "teals-echo", "localhost")
+    port = listener(mount(context, connection, idle_timeout: 2_000), {:teals, server})
+    socket = tls_connect(port, server)
+    :ok = :ssl.send(socket, head("/1.0/instances/a/sftp", "sftp"))
+    {_, ""} = tls_read_head(socket, "")
+    writer = Task.async(fn -> :ssl.send(socket, payload) end)
+    assert tls_recv_exact(socket, byte_size(payload), []) == payload
+    assert Task.await(writer, 5_000) == :ok
+    :ssl.close(socket)
+    await_empty(context.admission)
+  end
+
+  for listener_kind <- [:teals, :ranch_ssl] do
+    test "#{listener_kind}: pinned SFTP connection half-closes with close_notify", context do
+      half_close(context, unquote(listener_kind))
+    end
+  end
+
+  # The SFTP shape that failed on 0.2.10 behind Teals.Ranch: the backend reads
+  # the request to EOF, then answers in parts spread past the drain bound
+  # (500 ms here). The unchanged pinned raw connection ends its writing with
+  # tls.Conn.CloseWrite, as the incus CLI does.
+  defp half_close(context, listener_kind) do
+    parent = self()
+    request = :binary.copy(<<0, 255, 128, 13, 10>>, 20_000)
+    answer = :binary.copy(<<1, 2, 3, 254>>, 60_000)
+
+    {_, connection} =
+      backend(
+        context,
+        fn conn ->
+          if URI.parse(conn.head.target).path == "/1.0" do
+            StreamBackend.write(conn, discovery())
+          else
+            StreamBackend.write(conn, upgrade("sftp", ""))
+            # Sent apart from the 101 so the pinned reader cannot drop it.
+            Process.sleep(200)
+            :ok = conn.transport.send(conn.socket, "ready")
+            send(parent, {:backend_read, read_to_eof(conn, conn.buffer)})
+
+            for part <- parts(answer, 8) do
+              Process.sleep(200)
+              conn.transport.send(conn.socket, part)
+            end
+          end
+        end,
+        timeout: 500
+      )
+
+    server = TLSIdentity.generate(context.root, "half-close-public", "localhost")
+    client = TLSIdentity.generate(context.root, "half-close-client", "client")
+    tls = if listener_kind == :teals, do: {:teals, server}, else: {server, client}
+
+    gateway =
+      mount(context, connection,
+        idle_timeout: 5_000,
+        host_config: %{
+          authorize: fn req ->
+            if(req.peer.certificate == client.der,
+              do: {:ok, :grant},
+              else: {:error, :forbidden}
+            )
+          end
+        }
+      )
+
+    result =
+      run_driver(@half_close_driver, %{
+        URL: "https://localhost:#{listener(gateway, tls)}",
+        CA: File.read!(server.cafile),
+        Cert: File.read!(client.certfile),
+        Key: File.read!(client.keyfile),
+        Name: "file",
+        Greeting: 5,
+        Request: Base.encode64(request)
+      })
+
+    assert result["Accepted"] and result["HalfClosed"], inspect(result)
+    assert result["Greeting"] == Base.encode64("ready")
+    assert_receive {:backend_read, received}, 3_000
+    assert received == request
+    answered = Base.decode64!(result["Answer"] || "")
+
+    case listener_kind do
+      :teals ->
+        # The client's close_notify ends only its direction: the whole answer
+        # arrives, then the server's close_notify.
+        assert answered == answer
+        assert result["Error"] == ""
+
+      :ranch_ssl ->
+        # OTP TLS ends the connection on close_notify: nothing written after
+        # it reaches the caller.
+        assert answered == ""
+    end
+
+    assert_receive {:backend_closed, _}, 5_000
+    await_empty(context.admission)
+  end
+
+  test "Unix caller half-close keeps an active backend direction past the drain bound",
        context do
+    parent = self()
+    answer = :binary.copy(<<9, 8, 7>>, 50_000)
+
+    {_, connection} =
+      backend(
+        context,
+        fn conn ->
+          StreamBackend.write(conn, upgrade("sftp", ""))
+          send(parent, {:backend_read, read_to_eof(conn, conn.buffer)})
+
+          for part <- parts(answer, 8) do
+            Process.sleep(150)
+            :ok = conn.transport.send(conn.socket, part)
+          end
+        end,
+        timeout: 300
+      )
+
+    socket = connect(listener(mount(context, connection, idle_timeout: 5_000)))
+    :gen_tcp.send(socket, head("/1.0/instances/a/sftp", "sftp"))
+    {_, ""} = read_head(socket)
+    :ok = :gen_tcp.send(socket, "request")
+    :ok = :gen_tcp.shutdown(socket, :write)
+    assert_receive {:backend_read, "request"}, 2_000
+    assert read_to_close(socket, "") == answer
+    :gen_tcp.close(socket)
+    await_empty(context.admission)
+  end
+
+  test "Unix caller quiet past the drain bound before half-closing still gets its answer",
+       context do
+    parent = self()
+
+    {_, connection} =
+      backend(
+        context,
+        fn conn ->
+          StreamBackend.write(conn, upgrade("sftp", ""))
+          send(parent, {:backend_read, read_to_eof(conn, conn.buffer)})
+          Process.sleep(100)
+          :ok = conn.transport.send(conn.socket, "answer")
+        end,
+        timeout: 300
+      )
+
+    socket = connect(listener(mount(context, connection, idle_timeout: 5_000)))
+    :gen_tcp.send(socket, head("/1.0/instances/a/sftp", "sftp"))
+    {_, ""} = read_head(socket)
+    # Quiet for twice the drain bound, well within idle_timeout, then EOF
+    # with no bytes that would refresh activity.
+    Process.sleep(600)
+    :ok = :gen_tcp.shutdown(socket, :write)
+    assert_receive {:backend_read, ""}, 2_000
+    assert read_to_close(socket, "") == "answer"
+    :gen_tcp.close(socket)
+    await_empty(context.admission)
+  end
+
+  test "Unix half-closed exchange ends at the drain bound once silent", context do
+    parent = self()
+
+    {_, connection} =
+      backend(
+        context,
+        fn conn ->
+          StreamBackend.write(conn, upgrade("sftp", ""))
+          send(parent, {:backend_read, read_to_eof(conn, conn.buffer)})
+
+          receive do
+            :finish -> :ok
+          after
+            5_000 -> :ok
+          end
+        end,
+        timeout: 300
+      )
+
+    socket = connect(listener(mount(context, connection, idle_timeout: 5_000)))
+    :gen_tcp.send(socket, head("/1.0/instances/a/sftp", "sftp"))
+    {_, ""} = read_head(socket)
+    :ok = :gen_tcp.shutdown(socket, :write)
+    assert_receive {:backend_read, ""}, 2_000
+    started = System.monotonic_time(:millisecond)
+    assert {:error, :closed} = :gen_tcp.recv(socket, 0, 4_000)
+    # The drain bound (300 ms), not idle_timeout (5 s), ended it.
+    assert System.monotonic_time(:millisecond) - started < 2_000
+    :gen_tcp.close(socket)
+    await_empty(context.admission)
+  end
+
+  for listener_kind <- [:ranch_ssl, :teals] do
+    test "#{listener_kind}: unchanged pinned pkg/sftp clients exchange binary file packets through instance and volume upgrades",
+         context do
+      pinned_sftp(context, unquote(listener_kind))
+    end
+  end
+
+  defp pinned_sftp(context, listener_kind) do
     parent = self()
 
     for kind <- ["instance", "volume"] do
@@ -834,6 +1051,7 @@ defmodule Opsmaru.Incus.GatewayRawUpgradeTest do
 
       server = TLSIdentity.generate(context.root, "sftp-public-#{kind}", "localhost")
       client = TLSIdentity.generate(context.root, "sftp-client-#{kind}", "client")
+      tls = if listener_kind == :teals, do: {:teals, server}, else: {server, client}
 
       gateway =
         mount(context, connection,
@@ -848,7 +1066,7 @@ defmodule Opsmaru.Incus.GatewayRawUpgradeTest do
         )
 
       gateway = put_in(gateway.host_config.identity.api_extensions, ["custom_volume_sftp"])
-      port = listener(gateway, {server, client})
+      port = listener(gateway, tls)
 
       input = %{
         URL: "https://localhost:#{port}",
@@ -1013,6 +1231,77 @@ defmodule Opsmaru.Incus.GatewayRawUpgradeTest do
     :gen_tcp.close(socket)
   end
 
+  defp run_driver(driver, input) do
+    process =
+      Port.open({:spawn_executable, String.to_charlist(driver)}, [
+        :binary,
+        :exit_status,
+        :use_stdio,
+        :stderr_to_stdout
+      ])
+
+    Port.command(process, Jason.encode!(input))
+    {output, status} = port_result(process, "")
+    assert status == 0, output
+    Jason.decode!(output)
+  end
+
+  defp read_to_eof(conn, bytes) do
+    case conn.transport.recv(conn.socket, 0, 3_000) do
+      {:ok, more} -> read_to_eof(conn, bytes <> more)
+      {:error, :closed} -> bytes
+    end
+  end
+
+  defp parts(bytes, count) do
+    size = div(byte_size(bytes), count)
+    for i <- 0..(count - 1), do: binary_part(bytes, i * size, size)
+  end
+
+  defp read_to_close(socket, bytes) do
+    case :gen_tcp.recv(socket, 0, 3_000) do
+      {:ok, more} -> read_to_close(socket, bytes <> more)
+      {:error, :closed} -> bytes
+    end
+  end
+
+  defp tls_connect(port, server) do
+    {:ok, socket} =
+      :ssl.connect(
+        ~c"localhost",
+        port,
+        [
+          :binary,
+          active: false,
+          versions: [:"tlsv1.3"],
+          verify: :verify_peer,
+          cacerts: Connection.ca_certificates(server.cafile),
+          alpn_advertised_protocols: ["http/1.1"]
+        ],
+        5_000
+      )
+
+    socket
+  end
+
+  defp tls_read_head(socket, bytes) do
+    case :binary.split(bytes, "\r\n\r\n") do
+      [head, body] ->
+        {head, body}
+
+      [_] ->
+        {:ok, chunk} = :ssl.recv(socket, 0, 3_000)
+        tls_read_head(socket, bytes <> chunk)
+    end
+  end
+
+  defp tls_recv_exact(_, 0, chunks), do: chunks |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp tls_recv_exact(socket, remaining, chunks) do
+    {:ok, bytes} = :ssl.recv(socket, 0, 3_000)
+    tls_recv_exact(socket, remaining - byte_size(bytes), [bytes | chunks])
+  end
+
   defp echo_exact(_, 0), do: :ok
 
   defp echo_exact(conn, remaining) do
@@ -1044,6 +1333,25 @@ defmodule Opsmaru.Incus.GatewayRawUpgradeTest do
       case tls do
         nil ->
           :cowboy.start_clear(ref, %{socket_opts: socket}, protocol)
+
+        # A half-close TLS 1.3 listener, as Macus runs it: Teals.Ranch under
+        # Cowboy, with the stream handler that reports client certificates.
+        {:teals, server} ->
+          {:ok, config} =
+            Teals.config(
+              certfile: server.certfile,
+              keyfile: server.keyfile,
+              verify: :request,
+              alpn: ["http/1.1"]
+            )
+
+          :ranch.start_listener(
+            ref,
+            Teals.Ranch,
+            %{socket_opts: socket ++ [config: config]},
+            :cowboy_clear,
+            Map.put(protocol, :stream_handlers, [Teals.Cowboy.StreamHandler, :cowboy_stream_h])
+          )
 
         {server, client} ->
           :cowboy.start_tls(
