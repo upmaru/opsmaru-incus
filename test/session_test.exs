@@ -183,4 +183,86 @@ defmodule Opsmaru.Incus.SessionTest do
     assert Enum.count(requests, &(&1.method == "POST")) == 2
     assert Enum.count(requests, &Map.has_key?(&1.headers, "sec-websocket-key")) == 6
   end
+
+  test "exec opens control before stdio, so a quick command cannot end the operation first" do
+    root = Path.join(System.tmp_dir!(), "op-session-order-#{System.unique_integer([:positive])}")
+    File.mkdir!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+    stdio = :counters.new(1, [])
+
+    # Incus starts the command once fds 0 to 2 connect. A quick command then
+    # ends the operation, and a later connection is refused natively.
+    fixture =
+      start_supervised!(
+        {WebSocketFixture,
+         path: Path.join(root, "s"),
+         http_handler: fn _ ->
+           %{
+             status: 202,
+             body: %{
+               type: "async",
+               operation: "/1.0/operations/native-id",
+               metadata: %{
+                 id: "native-id",
+                 status_code: 103,
+                 metadata: %{
+                   fds: %{
+                     "0" => "input",
+                     "1" => "output",
+                     "2" => "error",
+                     "control" => "control"
+                   }
+                 }
+               }
+             }
+           }
+         end,
+         websocket_handler: fn request ->
+           cond do
+             :counters.get(stdio, 1) == 3 ->
+               %{
+                 status: 400,
+                 body: %{
+                   type: "error",
+                   error: "Only running operations can be connected",
+                   error_code: 400
+                 }
+               }
+
+             secret(request) in ["input", "output", "error"] ->
+               :counters.add(stdio, 1, 1)
+               :accept
+
+             true ->
+               :accept
+           end
+         end}
+      )
+
+    client = %Incus{
+      connection: Connection.unix!(WebSocketFixture.path(fixture), owner: :fixture),
+      context: Context.new!(owner: :fixture, identity: :verified, ready?: fn -> true end),
+      server: %Server{api_extensions: []}
+    }
+
+    assert {:ok, session} =
+             Session.exec(client, "fixture", %{
+               "command" => ["true"],
+               "wait-for-websocket" => true
+             })
+
+    assert session.channels |> Map.keys() |> Enum.sort() == ["0", "1", "2", "control"]
+
+    # The pinned ExecInstance order.
+    assert for(
+             request <- WebSocketFixture.requests(fixture),
+             Map.has_key?(request.headers, "sec-websocket-key"),
+             do: secret(request)
+           ) == ["control", "input", "output", "error"]
+
+    assert :ok = Session.close(session)
+  end
+
+  defp secret(request),
+    do: URI.decode_query(URI.parse(request.target).query || "")["secret"]
 end

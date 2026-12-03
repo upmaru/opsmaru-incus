@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.2.11 — 2026-12-04
+
+The native gateway's raw SFTP/NBD relay works behind a host listener on
+[`Teals.Ranch`](https://hex.pm/packages/teals) and keeps TLS 1.3
+half-close, so a caller can end its writing with `close_notify` and still
+receive the answer. Exec sessions open their control channel first.
+
+```elixir
+{:opsmaru_incus, "~> 0.2.11"}
+```
+
+### Fixed
+
+- **Raw SFTP/NBD upgrades on other Ranch transports and half-close.** The
+  raw relay matched only `:ssl` and `:tcp` socket messages, so behind a
+  Cowboy listener on `Teals.Ranch` it forwarded nothing and ended `idle`
+  (`incus file push` moved 0 bytes). It now reads the caller socket's tags
+  from the transport's `messages/0`. A caller's read EOF that leaves the
+  socket writable (`ranch_tcp` FIN, teals's `{:teals_read_closed, socket}`
+  for a TLS `close_notify`) ends only the client-to-backend direction: the
+  backend sees EOF and its answer still reaches the caller. `ranch_ssl`
+  behaviour is unchanged, because OTP `:ssl` ends the connection on
+  `close_notify`.
+- **Half-close drain no longer cuts an active direction.** After one
+  direction ended, the other was cut a fixed `min(connection timeout,
+  idle_timeout)` after that EOF even while it was still moving data. That
+  bound is now one of inactivity, starting at the first EOF and refreshed
+  by data; `idle_timeout`, revocation and `max_lifetime` still apply.
+- **Exec opens its control channel first.** `Session.exec/3` (and with it
+  `collect/4`, `run/7` and the exec operation) opened the `control`
+  WebSocket after fds 0 to 2. Incus starts the command once the stdio
+  channels connect, so a quick command could end the operation before
+  `control` joined, failing the session with `Only running operations can be
+  connected` or a closed channel. It now opens `control`, then 0, 1 and 2,
+  as the pinned `ExecInstance` does.
+
 ## 0.2.10 — 2026-11-24
 
 A host that mounts the gateway can observe every exchange it relays,
