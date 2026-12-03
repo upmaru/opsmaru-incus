@@ -17,7 +17,8 @@
 - **Half-close drain no longer cuts an active direction.** After one
   direction ended, the other was cut a fixed `min(connection timeout,
   idle_timeout)` after that EOF even while it was still moving data. That
-  bound is now one of inactivity, refreshed by data; `idle_timeout`,
+  bound is now one of inactivity, starting at the first EOF and refreshed
+  by data; `idle_timeout`,
   revocation and `max_lifetime` still apply.
 
 ## 0.2.10 — 2026-11-24

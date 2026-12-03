@@ -965,6 +965,35 @@ defmodule Opsmaru.Incus.GatewayRawUpgradeTest do
     await_empty(context.admission)
   end
 
+  test "Unix caller quiet past the drain bound before half-closing still gets its answer",
+       context do
+    parent = self()
+
+    {_, connection} =
+      backend(
+        context,
+        fn conn ->
+          StreamBackend.write(conn, upgrade("sftp", ""))
+          send(parent, {:backend_read, read_to_eof(conn, conn.buffer)})
+          Process.sleep(100)
+          :ok = conn.transport.send(conn.socket, "answer")
+        end,
+        timeout: 300
+      )
+
+    socket = connect(listener(mount(context, connection, idle_timeout: 5_000)))
+    :gen_tcp.send(socket, head("/1.0/instances/a/sftp", "sftp"))
+    {_, ""} = read_head(socket)
+    # Quiet for twice the drain bound, well within idle_timeout, then EOF
+    # with no bytes that would refresh activity.
+    Process.sleep(600)
+    :ok = :gen_tcp.shutdown(socket, :write)
+    assert_receive {:backend_read, ""}, 2_000
+    assert read_to_close(socket, "") == "answer"
+    :gen_tcp.close(socket)
+    await_empty(context.admission)
+  end
+
   test "Unix half-closed exchange ends at the drain bound once silent", context do
     parent = self()
 

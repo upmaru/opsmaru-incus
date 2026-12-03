@@ -671,8 +671,10 @@ client certificates to Cowboy and Plug and keeps WebSockets ending on
 `close_notify`. This library does not depend on teals at runtime.
 
 Once one direction has ended, the other ends when it has moved no data for
-the drain bound, `min(connection timeout, idle_timeout)`. Data refreshes the
-bound, so an answer that is still streaming after the caller's EOF is not
+the drain bound, `min(connection timeout, idle_timeout)`, counted from the
+first EOF or the last data, whichever is later. A caller that was quiet before
+half-closing therefore still gets the whole bound for the answer, and data
+refreshes it, so an answer that is still streaming after the caller's EOF is not
 cut; `idle_timeout`, revocation and `max_lifetime` still apply.
 
 `test/gateway_raw_upgrade_test.exs` records isolated fixture evidence: verified

@@ -13,7 +13,7 @@ On 2026-12-03 Macus ran its gateway on `Teals.Ranch` in front of isolated Incus 
 
 - The raw relay reads the client socket's message tags from the Ranch transport's `messages/0` instead of hard-coding them, and also handles teals's `{:teals_read_closed, socket}`. The backend socket keeps its own `:ssl` or `:gen_tcp` tags.
 - A client read EOF (`:tcp_closed` with `exit_on_close: false`, or `:teals_read_closed`) ends only the client-to-backend direction: the relay shuts down writing toward the backend and keeps relaying backend output to the client until the backend ends. Any other `closed` message (`:ssl_closed`, `:teals_closed`) still ends both directions. OTP `:ssl` behaviour is unchanged.
-- After one direction ends, the drain bound becomes an inactivity bound: the remaining direction ends when it has moved no data for `min(connection timeout, idle_timeout)`, rather than at a fixed time after the first EOF. `idle_timeout`, the lease and the absolute `max_lifetime` still apply.
+- After one direction ends, the drain bound becomes an inactivity bound: the remaining direction ends when it has moved no data for `min(connection timeout, idle_timeout)`, counted from the first EOF or the last data, whichever is later, rather than at a fixed time after the first EOF. `idle_timeout`, the lease and the absolute `max_lifetime` still apply.
 - `teals` becomes a test-only dependency, and the raw relay is verified on a real `Teals.Ranch` listener, including an SFTP-like exchange in which the server writes after the client's `close_notify`, as well as on `ranch_ssl` and `ranch_tcp`.
 
 The HTTP relay and `RawChannel` read only the gateway's own Mint backend sockets (`:ssl` or `:gen_tcp`), never the client socket, and need no change.

@@ -355,7 +355,7 @@ if Code.ensure_loaded?(:cowboy_req) do
             received: 0,
             written: 0,
             last_activity: now(),
-            draining: false
+            drain_from: nil
           })
 
         with :ok <- Lease.check(state.lease),
@@ -551,7 +551,7 @@ if Code.ensure_loaded?(:cowboy_req) do
           state
           |> Map.put(closed, true)
           |> Map.put(:pending, MapSet.put(state.pending, {:shutdown, direction}))
-          |> Map.put(:draining, true)
+          |> Map.put(:drain_from, state.drain_from || now())
         end
 
       if scope == :both, do: Map.put(state, opposite, true), else: state
@@ -580,16 +580,21 @@ if Code.ensure_loaded?(:cowboy_req) do
     defp expired(state), do: if(now() >= state.deadline, do: :lifetime, else: :idle)
 
     # Once one direction has ended, the other ends after the drain bound
-    # without data moving. Data in either direction refreshes it, so a
-    # direction still transferring is never cut by it; the absolute lifetime
-    # still applies.
+    # without data moving. The bound starts at the first EOF, so a caller that
+    # was quiet before half-closing still gets its answer, and data in either
+    # direction refreshes it, so a direction still transferring is never cut
+    # by it. The idle bound and the absolute lifetime still apply.
     defp remaining(state) do
-      quiet =
-        if state.draining,
-          do: min(state.gateway.connection.timeout, state.gateway.idle_timeout),
-          else: state.gateway.idle_timeout
+      idle = state.last_activity + state.gateway.idle_timeout
 
-      max(0, min(state.deadline, state.last_activity + quiet) - now())
+      drain =
+        if state.drain_from,
+          do:
+            max(state.last_activity, state.drain_from) +
+              min(state.gateway.connection.timeout, state.gateway.idle_timeout),
+          else: idle
+
+      max(0, Enum.min([state.deadline, idle, drain]) - now())
     end
 
     defp setopts(%{transport: :gen_tcp, socket: socket}, opts), do: :inet.setopts(socket, opts)
