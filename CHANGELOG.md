@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Exec opens its control channel first.** `Session.exec/3` (and with it
+  `collect/4`, `run/7` and the exec operation) opened the `control`
+  WebSocket after fds 0 to 2. Incus starts the command once the stdio
+  channels connect, so a quick command could end the operation before
+  `control` joined, failing the session with `Only running operations can be
+  connected` or a closed channel. It now opens `control`, then 0, 1 and 2,
+  as the pinned `ExecInstance` does.
+
 ## 0.2.10 — 2026-11-24
 
 A host that mounts the gateway can observe every exchange it relays,

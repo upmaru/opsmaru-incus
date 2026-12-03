@@ -92,7 +92,11 @@ defmodule Opsmaru.Incus.Session do
          Enum.all?(fds, fn {name, secret} ->
            name in ["0", "1", "2", "control"] and secret?(secret)
          end) do
-      open(operation, fds, false)
+      # As the pinned ExecInstance does: control first, then 0, 1 and 2.
+      # Incus starts the command once the stdio channels connect, so a quick
+      # command could finish the operation before a later control connection.
+      order = ["control", "0", "1", "2"]
+      open(operation, for(name <- order, Map.has_key?(fds, name), do: {name, fds[name]}), false)
     else
       {:error, invalid_metadata(operation)}
     end
