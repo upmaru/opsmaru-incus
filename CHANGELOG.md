@@ -27,6 +27,17 @@
   connected` or a closed channel. It now opens `control`, then 0, 1 and 2,
   as the pinned `ExecInstance` does.
 
+### Release
+
+- The publish workflow publishes to Hex through the upmaru organization's
+  workload identity instead of a stored `HEX_API_KEY`: the job exchanges its
+  GitHub OIDC token for a short-lived token that can only publish
+  opsmaru_incus. `mix hex.publish --wait` stages the package and docs, shows
+  the approval URL (also as a notice and in the run summary) and waits for an
+  owner's approval. The release-state and wait scripts now read only Hex's
+  public release endpoint and need no credentials, and
+  `test/release_scripts_test.exs` checks that they never send one.
+
 ## 0.2.10 — 2026-11-24
 
 A host that mounts the gateway can observe every exchange it relays,

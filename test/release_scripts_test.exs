@@ -6,14 +6,12 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
   @scripts Path.expand("../.github/scripts", __DIR__)
   @version "0.2.1"
   @release "/api/packages/opsmaru_incus/releases/#{@version}"
-  @key "test-hex-key"
-  @approval "https://hex.pm/packages/opsmaru_incus/releases/#{@version}/staged"
 
   defmodule FakeHex do
     @moduledoc false
     # Answers from a list of phases. Each phase maps a path to a response;
-    # every request for the public release endpoint (the first request of
-    # each state read) moves to the next phase, and the last phase repeats.
+    # every request (one per state read) moves to the next phase, and the
+    # last phase repeats.
     #
     # A timeline instead holds each phase for a while: `{milliseconds, phase}`
     # until that long has passed since the first state read that saw it, and
@@ -26,11 +24,10 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
     def call(conn, state) do
       authorization = get_req_header(conn, "authorization")
       path = conn.request_path
-      read? = not String.ends_with?(path, "/staged")
 
       response =
         Agent.get_and_update(state, fn current ->
-          current = if read?, do: advance(current), else: current
+          current = advance(current)
           phase = phase(current)
           log = [{path, authorization} | current.log]
           {Map.get(phase, path, {404, %{}}), %{current | log: log}}
@@ -113,7 +110,6 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
     env =
       [
         {"HEX_API_URL", context.api},
-        {"HEX_API_KEY", @key},
         {"GITHUB_STEP_SUMMARY", summary},
         {"HEX_WAIT_INTERVAL", "0.2"},
         {"HEX_WAIT_TIMEOUT", "30"},
@@ -139,14 +135,13 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
   defp elem_or_empty(_), do: ""
 
   defp live(has_docs), do: {200, %{"version" => @version, "has_docs" => has_docs}}
-  defp staged(status), do: {200, %{"status" => status, "html_url" => @approval}}
 
   defp state(output) do
     output
     |> String.split("\n", trim: true)
     |> Enum.flat_map(fn line ->
       case String.split(line, "=", parts: 2) do
-        [key, value] when key in ["package", "docs", "approval_url"] -> [{key, value}]
+        [key, value] when key in ["package", "docs"] -> [{key, value}]
         _ -> []
       end
     end)
@@ -154,49 +149,13 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
   end
 
   describe "hex-release-state.sh" do
-    test "a live release with docs is read without the API key", context do
-      phases(context, [%{@release => live(true)}])
-      assert {0, output, _} = run(context, "hex-release-state.sh")
-
-      assert state(output) == %{
-               "package" => "live",
-               "docs" => "live",
-               "approval_url" => "https://hex.pm/dashboard"
-             }
-
-      assert log(context) == [{@release, []}]
-    end
-
-    test "staged and pending releases and docs report their state and approval page", context do
+    test "reads live, docs-missing and missing releases from the public endpoint without credentials",
+         context do
       cases = [
-        {%{@release => live(false), "#{@release}/docs/staged" => staged("staged")},
-         %{"package" => "live", "docs" => "staged", "approval_url" => @approval}},
-        {%{"#{@release}/staged" => staged("staged")},
-         %{"package" => "staged", "docs" => "missing", "approval_url" => @approval}},
-        {%{
-           "#{@release}/staged" => staged("approved"),
-           "#{@release}/docs/staged" => staged("approved")
-         },
-         %{
-           "package" => "approved",
-           "docs" => "approved",
-           "approval_url" => "https://hex.pm/dashboard"
-         }},
-        {%{
-           "#{@release}/staged" => staged("rejected"),
-           "#{@release}/docs/staged" => staged("expired")
-         },
-         %{
-           "package" => "missing",
-           "docs" => "missing",
-           "approval_url" => "https://hex.pm/dashboard"
-         }},
-        {%{},
-         %{
-           "package" => "missing",
-           "docs" => "missing",
-           "approval_url" => "https://hex.pm/dashboard"
-         }}
+        {%{@release => live(true)}, %{"package" => "live", "docs" => "live"}},
+        {%{@release => live(false)}, %{"package" => "live", "docs" => "missing"}},
+        # A release waiting for approval is not served, so it reads as missing.
+        {%{}, %{"package" => "missing", "docs" => "missing"}}
       ]
 
       for {phase, expected} <- cases do
@@ -205,19 +164,21 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
         assert state(output) == expected, inspect(phase)
       end
 
-      # Staged endpoints are read with the API key; the public one without it.
-      for {path, authorization} <- log(context) do
-        expected = if String.ends_with?(path, "/staged"), do: [@key], else: []
-        assert authorization == expected
-      end
+      assert log(context) == List.duplicate({@release, []}, 3)
+    end
+
+    test "an API key in the environment is never sent", context do
+      phases(context, [%{@release => live(true)}])
+      assert {0, _, _} = run(context, "hex-release-state.sh", [{"HEX_API_KEY", "unused-key"}])
+      assert log(context) == [{@release, []}]
     end
 
     test "unexpected answers stop with an error instead of reporting a state", context do
       for phase <- [
             %{@release => {500, %{}}},
-            %{"#{@release}/staged" => staged("revoked")},
-            %{"#{@release}/staged" => {200, %{"html_url" => @approval}}},
-            %{"#{@release}/staged" => {503, %{}}}
+            %{@release => {401, %{}}},
+            %{@release => {200, %{"version" => @version}}},
+            %{@release => {200, %{"version" => @version, "has_docs" => "yes"}}}
           ] do
         phases(context, [phase])
         assert {status, output, _} = run(context, "hex-release-state.sh")
@@ -225,13 +186,6 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
         assert output =~ "::error::"
         refute output =~ "package="
       end
-    end
-
-    test "staged releases cannot be read without the API key", context do
-      phases(context, [%{}])
-      assert {status, output, _} = run(context, "hex-release-state.sh", [{"HEX_API_KEY", ""}])
-      assert status != 0
-      assert output =~ "HEX_API_KEY is needed"
     end
 
     test "a request that gets no answer fails within its bound", context do
@@ -244,45 +198,14 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
   end
 
   describe "wait-for-hex-release.sh" do
-    test "a staged release is announced once and the wait ends when it is live", context do
-      staged_phase = %{
-        "#{@release}/staged" => staged("staged"),
-        "#{@release}/docs/staged" => staged("staged")
-      }
-
-      phases(context, [staged_phase, staged_phase, staged_phase, %{@release => live(true)}])
+    test "an approved release not served yet is waited for until it is live", context do
+      phases(context, [%{}, %{}, %{}, %{@release => live(true)}])
 
       assert {0, output, summary} = run(context, "wait-for-hex-release.sh")
-      # The link ends the line, so terminals do not take punctuation into it.
-      assert summary =~ ~r/ Approve it at #{Regex.escape(@approval)}$/m
-      assert output =~ ~r/ Approve it at #{Regex.escape(@approval)}$/m
-      assert length(String.split(output, "::notice::")) == 2
-      assert output =~ "package staged, docs staged"
+      assert output =~ "package missing, docs missing"
       assert output =~ "package live, docs live"
-    end
-
-    test "an approved release waits without asking for approval", context do
-      approved = %{
-        "#{@release}/staged" => staged("approved"),
-        "#{@release}/docs/staged" => staged("approved")
-      }
-
-      phases(context, [approved, approved, %{@release => live(true)}])
-
-      assert {0, output, summary} = run(context, "wait-for-hex-release.sh")
-      refute output =~ "::notice::"
+      refute output =~ "::error::"
       assert summary == ""
-    end
-
-    test "a rejected or expired upload stops the wait", context do
-      phases(context, [
-        %{"#{@release}/staged" => staged("staged")},
-        %{"#{@release}/staged" => staged("rejected")}
-      ])
-
-      assert {1, output, summary} = run(context, "wait-for-hex-release.sh")
-      assert summary =~ "no longer staged on Hex"
-      assert output =~ "::error::"
     end
 
     test "missing docs fail only after the grace period once the package is live", context do
@@ -295,30 +218,28 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
       assert summary =~ "live on Hex without docs"
     end
 
-    test "the docs grace period restarts when docs stop being missing", context do
+    test "the docs grace period restarts when the package stops being live", context do
       # Bash counts SECONDS in whole seconds. Each 1.8 s stretch of missing
       # docs starts at its first read and ends before the read that follows
       # 1.8 s later, so it measures at most 2 s; together they span at least
       # 3.6 s, which measures at least 3 s without the reset.
-      missing = %{@release => live(false)}
-      staged_docs = %{@release => live(false), "#{@release}/docs/staged" => staged("staged")}
+      missing_docs = %{@release => live(false)}
 
       timeline(context, [
-        {1_800, missing},
-        {:read, staged_docs},
-        {1_800, missing},
+        {1_800, missing_docs},
+        {:read, %{}},
+        {1_800, missing_docs},
         {:read, %{@release => live(true)}}
       ])
 
       assert {0, output, _} = run(context, "wait-for-hex-release.sh", [{"HEX_DOCS_GRACE", "3"}])
-      assert output =~ "package live, docs staged"
+      assert output =~ "package missing, docs missing"
     end
 
     test "failed reads stop only when they repeat", context do
       error = %{@release => {500, %{}}}
-      staged_phase = %{"#{@release}/staged" => staged("staged")}
 
-      phases(context, [error, error, staged_phase, error, error, %{@release => live(true)}])
+      phases(context, [error, error, %{}, error, error, %{@release => live(true)}])
       assert {0, _, _} = run(context, "wait-for-hex-release.sh", [{"HEX_WAIT_ERRORS", "3"}])
 
       phases(context, [error])
@@ -326,14 +247,14 @@ defmodule Opsmaru.Incus.ReleaseScriptsTest do
       assert summary =~ "could not be read 3 times in a row"
     end
 
-    test "the wait ends with the approval page when it runs out", context do
-      phases(context, [%{"#{@release}/staged" => staged("staged")}])
+    test "the wait ends with the last state when it runs out", context do
+      phases(context, [%{}])
 
       assert {1, _, summary} =
                run(context, "wait-for-hex-release.sh", [{"HEX_WAIT_TIMEOUT", "1"}])
 
-      assert summary =~ "was not live on Hex after 1 seconds (package staged, docs missing)"
-      assert summary =~ ~r/ once it is approved at #{Regex.escape(@approval)}$/m
+      assert summary =~
+               "did not serve opsmaru_incus #{@version} within 1 seconds of its approval (package missing, docs missing)"
     end
   end
 end
