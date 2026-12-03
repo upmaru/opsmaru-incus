@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.2.11 — 2026-12-04
+
+The native gateway's raw SFTP/NBD relay works behind a host listener on
+[`Teals.Ranch`](https://hex.pm/packages/teals) and keeps TLS 1.3
+half-close, so a caller can end its writing with `close_notify` and still
+receive the answer. Exec sessions open their control channel first.
+
+```elixir
+{:opsmaru_incus, "~> 0.2.11"}
+```
 
 ### Fixed
 
