@@ -775,6 +775,12 @@ SFTP acceptance and Go client options the Incus helpers never set.
 
 ## Live noninteractive exec output
 
+`Session.exec/3` opens the accepted channels in the pinned `ExecInstance`
+order: `control` first, then 0, 1 and 2. Incus starts the command once the
+stdio channels connect, so opening `control` last let a quick command end the
+operation first and the control connection fail with `Only running operations
+can be connected`.
+
 `Session.collect/4` consumes a creator-owned `Session.exec/3` session with
 `wait-for-websocket=true`, no interactive terminal and no recorded output.
 The caller supplies both stdout/stderr binary sinks returning `:ok`;

@@ -163,49 +163,64 @@ defmodule Opsmaru.TestSupport.WebSocketFixture do
         body
       ])
     else
-      if not Map.has_key?(headers, "sec-websocket-key") and opts[:http_handler] do
-        response = opts[:http_handler].(request)
-        body = Jason.encode!(response.body)
+      # `websocket_handler` may refuse an upgrade natively, as Incus refuses a
+      # connection to an operation that is no longer running.
+      refusal =
+        if Map.has_key?(headers, "sec-websocket-key") and opts[:websocket_handler],
+          do: opts[:websocket_handler].(request),
+          else: :accept
 
-        t.send(socket, [
-          "HTTP/1.1 ",
-          Integer.to_string(response.status),
-          " OK\r\nContent-Length: ",
-          Integer.to_string(byte_size(body)),
-          "\r\n\r\n",
-          body
-        ])
-      else
-        accept =
-          Base.encode64(
-            :crypto.hash(
-              :sha,
-              headers["sec-websocket-key"] <> "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+      cond do
+        not Map.has_key?(headers, "sec-websocket-key") and opts[:http_handler] ->
+          respond(t, socket, opts[:http_handler].(request))
+
+        refusal != :accept ->
+          respond(t, socket, refusal)
+
+        true ->
+          accept =
+            Base.encode64(
+              :crypto.hash(
+                :sha,
+                headers["sec-websocket-key"] <> "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+              )
             )
-          )
 
-        bytes = Keyword.get(opts, :wire, frame(2, <<0, 255, 128>>))
+          bytes = Keyword.get(opts, :wire, frame(2, <<0, 255, 128>>))
 
-        Process.sleep(Keyword.get(opts, :upgrade_delay, 0))
+          Process.sleep(Keyword.get(opts, :upgrade_delay, 0))
 
-        :ok =
-          t.send(socket, [
-            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ",
-            accept,
-            "\r\n\r\n",
-            bytes
-          ])
+          :ok =
+            t.send(socket, [
+              "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ",
+              accept,
+              "\r\n\r\n",
+              bytes
+            ])
 
-        if on_upgrade = opts[:on_upgrade], do: on_upgrade.(t, socket)
-        close_later(t, socket, opts[:close_after])
+          if on_upgrade = opts[:on_upgrade], do: on_upgrade.(t, socket)
+          close_later(t, socket, opts[:close_after])
 
-        echo(socket, opts)
+          echo(socket, opts)
       end
     end
   rescue
     _ -> :ok
   after
     opts[:transport].close(socket)
+  end
+
+  defp respond(t, socket, response) do
+    body = Jason.encode!(response.body)
+
+    t.send(socket, [
+      "HTTP/1.1 ",
+      Integer.to_string(response.status),
+      " OK\r\nContent-Length: ",
+      Integer.to_string(byte_size(body)),
+      "\r\n\r\n",
+      body
+    ])
   end
 
   defp close_later(_, _, nil), do: :ok
