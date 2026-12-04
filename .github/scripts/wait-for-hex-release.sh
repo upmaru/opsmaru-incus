@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
 # Waits until Hex serves one opsmaru_incus release and its docs.
 #
-# Hex stages releases published with an API key until an owner approves them.
-# This polls hex-release-state.sh, shows the approval page while the release
-# is staged, and returns once the package and docs are both live. It uploads
-# nothing.
+# mix hex.publish --wait returns once an owner approves the staged release,
+# which can be shortly before Hex serves it. This polls the public release
+# endpoint (hex-release-state.sh) until the package and docs are both live, so
+# the GitHub Release and cassette follow only a live release. It uploads
+# nothing and needs no credentials.
 #
 # It stops with an error when:
 #
-# - the wait runs out (HEX_WAIT_TIMEOUT seconds, default 3600);
-# - the package is missing, so its staged upload was rejected or expired;
+# - the wait runs out (HEX_WAIT_TIMEOUT seconds, default 600);
 # - the package is live but its docs stay missing for HEX_DOCS_GRACE seconds
 #   (default 300);
 # - Hex cannot be read HEX_WAIT_ERRORS times in a row (default 5). A request
 #   that gets no answer within 30 seconds counts as one failed read.
 #
-# Rerunning the workflow run after any of these is safe: it uploads only what
-# is missing and waits again.
+# Rerunning the workflow run after any of these uploads only what Hex does not
+# serve, then waits again.
 #
 # Usage: wait-for-hex-release.sh VERSION
 set -euo pipefail
 
 version="${1:?usage: wait-for-hex-release.sh VERSION}"
-timeout="${HEX_WAIT_TIMEOUT:-3600}"
-interval="${HEX_WAIT_INTERVAL:-30}"
+timeout="${HEX_WAIT_TIMEOUT:-600}"
+interval="${HEX_WAIT_INTERVAL:-10}"
 docs_grace="${HEX_DOCS_GRACE:-300}"
 max_errors="${HEX_WAIT_ERRORS:-5}"
 state_script="$(dirname "${BASH_SOURCE[0]}")/hex-release-state.sh"
@@ -38,7 +38,6 @@ fail() {
 started="${SECONDS}"
 errors=0
 last=""
-announced=""
 docs_missing_since=""
 
 while true; do
@@ -57,7 +56,6 @@ while true; do
   if [[ -n "${state}" ]]; then
     package="$(sed -n 's/^package=//p' <<< "${state}")"
     docs="$(sed -n 's/^docs=//p' <<< "${state}")"
-    approval_url="$(sed -n 's/^approval_url=//p' <<< "${state}")"
 
     if [[ "package ${package}, docs ${docs}" != "${last}" ]]; then
       last="package ${package}, docs ${docs}"
@@ -68,20 +66,8 @@ while true; do
       exit 0
     fi
 
-    if [[ "${package}" == "missing" ]]; then
-      fail "opsmaru_incus ${version} is no longer staged on Hex: the upload was rejected or expired. Rerun this workflow run to upload it again."
-    fi
-
-    # Links end their messages so terminals do not take punctuation into them.
-    if [[ "${package}" == "staged" || "${docs}" == "staged" ]] && [[ -z "${announced}" ]]; then
-      message="opsmaru_incus ${version} is staged on Hex, and this run continues once Hex serves it. Approve it at ${approval_url}"
-      echo "::notice::${message}"
-      echo "${message}" >> "${summary}"
-      announced="yes"
-    fi
-
-    # Docs staged with the package are not reported until the package is
-    # live, so missing docs only count from then.
+    # Docs approved with the package are served with it, so missing docs only
+    # count from the moment the package is live.
     if [[ "${package}" == "live" && "${docs}" == "missing" ]]; then
       docs_missing_since="${docs_missing_since:-${SECONDS}}"
 
@@ -94,7 +80,7 @@ while true; do
   fi
 
   if ((SECONDS - started >= timeout)); then
-    fail "opsmaru_incus ${version} was not live on Hex after ${timeout} seconds (${last:-state unknown}). Rerun this workflow run once it is approved at ${approval_url:-https://hex.pm/dashboard}"
+    fail "Hex did not serve opsmaru_incus ${version} within ${timeout} seconds of its approval (${last:-state unknown}). Rerun this workflow run once Hex serves it."
   fi
 
   sleep "${interval}"
