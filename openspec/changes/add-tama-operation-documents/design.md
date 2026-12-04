@@ -250,7 +250,7 @@ namespace, so agents address these operations as
 `(opsmaru_incus, <operation_id>)` and other cassettes may reuse the names. Macus can import it at
 install or `macus start` without indexing.
 
-- **Build:** the `v*` tag workflow builds the cassette after the Hex publish
+- **Build:** the release workflow builds the cassette after the Hex publish
   succeeds, with `mix tama.dex.cassette --name opsmaru_incus --version
   <version>`, from
   `Opsmaru.Incus.Operations.Composite.openapi/0` and
