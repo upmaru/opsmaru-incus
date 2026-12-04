@@ -1056,12 +1056,16 @@ defmodule Opsmaru.Incus.ExecOutputTest do
     end
   end
 
-  for transport <- [:gen_tcp, :ssl] do
-    test "owner loss kills an exit-trapping sink and all channels without remote cancellation over #{transport}",
+  for transport <- [:gen_tcp, :ssl], late? <- [false, true] do
+    # late?: stderr is held back until the owner is gone, so channel 2's
+    # fixture writes to a client that has already closed.
+    test "owner loss kills an exit-trapping sink and all channels without remote cancellation#{if late?, do: " before stderr arrives"} over #{transport}",
          %{
            root: root
          } do
-      {client, fixture, _} = fixture(root, unquote(transport), control: true)
+      {client, fixture, _} =
+        fixture(root, unquote(transport), control: true, gate_stderr: unquote(late?))
+
       parent = self()
 
       owner =
@@ -1092,6 +1096,12 @@ defmodule Opsmaru.Incus.ExecOutputTest do
 
       Process.exit(owner, :kill)
       for monitor <- monitors, do: assert_receive({:DOWN, ^monitor, :process, _, _}, 5_000)
+
+      if unquote(late?) do
+        assert_receive {:stderr_gate, peer}, 5_000
+        send(peer, :release_stderr)
+      end
+
       for name <- ["0", "1", "2", "control"], do: assert_receive({:peer_closed, ^name}, 5_000)
       requests = HTTPFixture.requests(fixture)
       assert Enum.count(requests, &(&1.method == "POST")) == 1
@@ -1422,18 +1432,18 @@ defmodule Opsmaru.Incus.ExecOutputTest do
 
     if gate?, do: await_input_release(parent)
 
-    if name in ["1", "2"], do: send_output(t, s, name, parent, opts)
+    with :ok <- send_output(t, s, name, parent, opts) do
+      if opts[:abrupt] == true and name in ["1", "2"] do
+        send(parent, {:abrupt_peer, name, self()})
 
-    if opts[:abrupt] == true and name in ["1", "2"] do
-      send(parent, {:abrupt_peer, name, self()})
-
-      receive do
-        :disconnect -> :ok
-      after
-        5_000 -> raise "fixture disconnect gate"
+        receive do
+          :disconnect -> :ok
+        after
+          5_000 -> raise "fixture disconnect gate"
+        end
+      else
+        receive_frames(t, s, name, parent, "", opts)
       end
-    else
-      receive_frames(t, s, name, parent, "", opts)
     end
   end
 
@@ -1460,6 +1470,8 @@ defmodule Opsmaru.Incus.ExecOutputTest do
     }
   end
 
+  defp send_output(_, _, name, _, _) when name not in ["1", "2"], do: :ok
+
   defp send_output(t, s, name, parent, opts) do
     if name == "1" and opts[:gate_stdout] do
       send(parent, {:stdout_gate, self()})
@@ -1471,6 +1483,16 @@ defmodule Opsmaru.Incus.ExecOutputTest do
       end
     end
 
+    if name == "2" and opts[:gate_stderr] do
+      send(parent, {:stderr_gate, self()})
+
+      receive do
+        :release_stderr -> :ok
+      after
+        5_000 -> raise "fixture stderr gate"
+      end
+    end
+
     bytes = if name == "1", do: @stdout, else: @stderr
     output = if opts[:empty], do: "", else: WebSocketFixture.frame(2, bytes)
 
@@ -1479,7 +1501,22 @@ defmodule Opsmaru.Incus.ExecOutputTest do
         do: "",
         else: Keyword.get(opts, :end_frame, WebSocketFixture.frame(1, ""))
 
-    :ok = t.send(s, output <> barrier)
+    peer_send(t, s, name, parent, output <> barrier)
+  end
+
+  # The client may already be gone when the fixture writes, for example when a
+  # test kills the session owner before the last channel's output is sent. The
+  # failed write is that channel's peer close; HTTPFixture would otherwise
+  # swallow the MatchError and the channel would never report it.
+  defp peer_send(t, s, name, parent, bytes) do
+    case t.send(s, bytes) do
+      :ok ->
+        :ok
+
+      {:error, _} ->
+        send(parent, {:peer_closed, name})
+        :closed
+    end
   end
 
   # A small receive buffer lets the gated Unix peer block the client's stdin
@@ -1527,25 +1564,41 @@ defmodule Opsmaru.Incus.ExecOutputTest do
         if byte_size(rest) < length do
           receive_bytes(t, s, name, parent, buffer, length - byte_size(rest), opts)
         else
-          {:ok, payload, _, rest} =
-            :cow_ws.parse_payload(rest, mask, 0, 0, type, length, frag, %{}, rsv)
+          {payload, rest} =
+            frame_payload(:cow_ws.parse_payload(rest, mask, 0, 0, type, length, frag, %{}, rsv))
 
-          case {type, name} do
-            {:binary, _} -> send(parent, {:stdin, payload})
-            {:text, "control"} -> send(parent, {:control, payload})
-            {:text, _} -> send(parent, {:barrier, name})
-            {:close, _} -> send(parent, {:peer_closed, name})
-          end
+          report_frame(type, name, parent, payload)
 
-          # An interactive PTY answers on channel 0 after its input barrier.
-          if type == :text and name == "0" and opts[:interactive],
-            do:
-              :ok = t.send(s, WebSocketFixture.frame(2, @stdout) <> WebSocketFixture.frame(1, ""))
-
-          if type != :close, do: receive_frames(t, s, name, parent, rest, opts)
+          if type != :close and answer_frame(t, s, name, parent, type, opts) == :ok,
+            do: receive_frames(t, s, name, parent, rest, opts)
         end
     end
   end
+
+  defp report_frame(:binary, _, parent, payload), do: send(parent, {:stdin, payload})
+  defp report_frame(:text, "control", parent, payload), do: send(parent, {:control, payload})
+  defp report_frame(:text, name, parent, _), do: send(parent, {:barrier, name})
+  defp report_frame(:close, name, parent, _), do: send(parent, {:peer_closed, name})
+
+  # An interactive PTY answers on channel 0 after its input barrier.
+  defp answer_frame(t, s, "0", parent, :text, opts) do
+    if opts[:interactive],
+      do:
+        peer_send(
+          t,
+          s,
+          "0",
+          parent,
+          WebSocketFixture.frame(2, @stdout) <> WebSocketFixture.frame(1, "")
+        ),
+      else: :ok
+  end
+
+  defp answer_frame(_, _, _, _, _, _), do: :ok
+
+  # A close frame that carries a status code parses to a five-element tuple.
+  defp frame_payload({:ok, payload, _, rest}), do: {payload, rest}
+  defp frame_payload({:ok, _code, payload, _, rest}), do: {payload, rest}
 
   defp receive_bytes(t, s, name, parent, buffer, length, opts) do
     case t.recv(s, length, Keyword.get(opts, :read_timeout, 5_000)) do
