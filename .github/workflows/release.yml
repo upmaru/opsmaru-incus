@@ -7,14 +7,14 @@ name: Publish
 # The package and docs are published through Hex's workload identity: the job
 # exchanges its GitHub OIDC token for a short-lived token that can only publish
 # opsmaru_incus, and no API key is stored. The upmaru organization's workload
-# identity on hex.pm must accept this workflow file (publish.yml) in the `hex`
-# environment. Hex stages the release for an owner's approval; `mix
-# hex.publish --wait` shows the approval URL, waits for it, and fails if the
-# release is rejected or expires. The workflow uploads only what Hex does not
-# serve yet, and the GitHub Release and cassette are created only once the
-# package and docs are live. A rerun uploads again whatever Hex does not serve,
-# so if an earlier run's staged release is still waiting, approve or reject it
-# before rerunning.
+# identity on hex.pm accepts only a workflow file named release.yml running in
+# the `release` environment, shared by all its repositories; keep both names.
+# Hex stages the release for an owner's approval; `mix hex.publish --wait`
+# shows the approval URL, waits for it, and fails if the release is rejected
+# or expires. The workflow uploads only what Hex does not serve yet, and the
+# GitHub Release and cassette are created only once the package and docs are
+# live. A rerun uploads again whatever Hex does not serve, so if an earlier
+# run's staged release is still waiting, approve or reject it before rerunning.
 on:
   push:
     tags: ['v*']
@@ -28,9 +28,9 @@ jobs:
     runs-on: ubuntu-24.04
     # Leaves room for the wait for the Hex approval.
     timeout-minutes: 90
-    # The workload identity accepts publish.yml in this environment only; add
+    # The workload identity accepts release.yml in this environment only; add
     # required reviewers to it to gate publishing.
-    environment: hex
+    environment: release
     permissions:
       # Create the GitHub Release and upload the cassette.
       contents: write
