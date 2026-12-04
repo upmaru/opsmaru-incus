@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Release
+
+- The publish workflow publishes to Hex through the upmaru organization's
+  workload identity instead of a stored `HEX_API_KEY`: the job exchanges its
+  GitHub OIDC token for a short-lived token that can only publish
+  opsmaru_incus. `mix hex.publish --wait` stages the package and docs, shows
+  the approval URL (also as a notice and in the run summary) and waits for an
+  owner's approval. The release-state and wait scripts now read only Hex's
+  public release endpoint and need no credentials, and
+  `test/release_scripts_test.exs` checks that they never send one.
+
+## 0.2.11 — 2026-12-04
+
+The native gateway's raw SFTP/NBD relay works behind a host listener on
+[`Teals.Ranch`](https://hex.pm/packages/teals) and keeps TLS 1.3
+half-close, so a caller can end its writing with `close_notify` and still
+receive the answer. Exec sessions open their control channel first.
+
+```elixir
+{:opsmaru_incus, "~> 0.2.11"}
+```
+
 ### Fixed
 
 - **Raw SFTP/NBD upgrades on other Ranch transports and half-close.** The
@@ -26,17 +48,6 @@
   `control` joined, failing the session with `Only running operations can be
   connected` or a closed channel. It now opens `control`, then 0, 1 and 2,
   as the pinned `ExecInstance` does.
-
-### Release
-
-- The publish workflow publishes to Hex through the upmaru organization's
-  workload identity instead of a stored `HEX_API_KEY`: the job exchanges its
-  GitHub OIDC token for a short-lived token that can only publish
-  opsmaru_incus. `mix hex.publish --wait` stages the package and docs, shows
-  the approval URL (also as a notice and in the run summary) and waits for an
-  owner's approval. The release-state and wait scripts now read only Hex's
-  public release endpoint and need no credentials, and
-  `test/release_scripts_test.exs` checks that they never send one.
 
 ## 0.2.10 — 2026-11-24
 
