@@ -1,30 +1,66 @@
 name: Publish
-# Publishes the Hex package and its docs when a release tag is pushed, then
-# creates the tag's GitHub Release with the tama-dex cassette attached.
-# Pushing a v* tag is the publish decision; it needs user authorization
-# (AGENTS.md).
+# Publishes the Hex package and its docs when main receives the merge of a
+# release/<version> pull request from this repository, then tags the merge
+# v<version> and creates that tag's GitHub Release with the tama-dex cassette
+# attached. Merging the release/<version> pull request into main is the
+# publish decision; it needs user authorization (AGENTS.md). Any other push to
+# main runs the verify job only and publishes nothing. See
+# .github/release-runbook.md.
 #
 # The package and docs are published through Hex's workload identity: the job
 # exchanges its GitHub OIDC token for a short-lived token that can only publish
 # opsmaru_incus, and no API key is stored. The upmaru organization's workload
 # identity on hex.pm accepts only a workflow file named release.yml running in
 # the `release` environment, shared by all its repositories; keep both names.
+# Keep the environment's deployment branch policy limited to main.
 # Hex stages the release for an owner's approval; `mix hex.publish --wait`
 # shows the approval URL, waits for it, and fails if the release is rejected
 # or expires. The workflow uploads only what Hex does not serve yet, and the
-# GitHub Release and cassette are created only once the package and docs are
-# live. A rerun uploads again whatever Hex does not serve, so if an earlier
+# tag, GitHub Release and cassette are created only once the package and docs
+# are live. A rerun uploads again whatever Hex does not serve, so if an earlier
 # run's staged release is still waiting, approve or reject it before rerunning.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
 permissions:
   contents: read
+# One run at a time, never cancelled mid-publish. queue: max keeps up to 100
+# waiting runs instead of letting a later push to main replace a waiting
+# release run.
 concurrency:
-  group: publish-${{ github.ref }}
+  group: release-main
   cancel-in-progress: false
+  queue: max
 jobs:
+  verify:
+    name: Verify the release merge
+    if: github.repository == 'upmaru/opsmaru-incus'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      # Read mix.exs, CHANGELOG.md and the tag.
+      contents: read
+      # Read which pull request merged this commit.
+      pull-requests: read
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # release=true only when this push is the merge of one release/<version>
+      # pull request from this repository, <version> is the mix.exs version,
+      # CHANGELOG.md has its dated section and the tag v<version> is missing or
+      # already at this merge. Other pushes give release=false.
+      - name: Check the merge, version, changelog and tag
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-merge.sh >> "${GITHUB_OUTPUT}"
   hex:
+    needs: verify
+    if: needs.verify.outputs.release == 'true'
     runs-on: ubuntu-24.04
     # Leaves room for the wait for the Hex approval.
     timeout-minutes: 90
@@ -32,41 +68,25 @@ jobs:
     # required reviewers to it to gate publishing.
     environment: release
     permissions:
-      # Create the GitHub Release and upload the cassette.
+      # Push the tag, create the GitHub Release and upload the cassette.
       contents: write
       # Exchanged with Hex for a token that can only publish this package, and
       # signs the cassette's build provenance attestation.
       id-token: write
       attestations: write
     steps:
+      # The token is passed only to the steps that call GitHub, never left in
+      # the checkout where dependency code could read it.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
-      - name: Tag matches the package version and is on main
+          persist-credentials: false
+      - name: Release version
         id: version
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          version=$(sed -nE 's/^  @version "([^"]+)"$/\1/p' mix.exs)
-          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match mix.exs version ${version}" >&2
-            exit 1
-          fi
-          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main || {
-            echo "Tag ${GITHUB_REF_NAME} is not on main" >&2
-            exit 1
-          }
-          # The release notes come from this version's dated CHANGELOG.md section.
-          heading=$(grep -m1 -E "^## ${version//./\\.}( |$)" CHANGELOG.md || true)
-          if [ -z "${heading}" ]; then
-            echo "CHANGELOG.md has no ${version} section" >&2
-            exit 1
-          fi
-          case "${heading}" in
-            *nreleased*)
-              echo "CHANGELOG.md still marks ${version} as unreleased" >&2
-              exit 1
-              ;;
-          esac
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=v${VERSION}" >> "${GITHUB_OUTPUT}"
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4
         with:
           version: 2026.6.11
@@ -120,19 +140,29 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: .github/scripts/wait-for-hex-release.sh "${VERSION}"
+      # The tag marks the merge that was published, so it is created only once
+      # Hex serves the release, and before the GitHub Release that needs it.
+      # A tag already at this merge is kept; one anywhere else stops the run.
+      - name: Tag the merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: .github/scripts/release-tag.sh create "${VERSION}"
       # A release that already carries the cassette keeps it: the published
       # SHA-256 is what hosts pin, so a rerun never replaces it.
       - name: Check for the GitHub Release
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           cassette="opsmaru_incus-${VERSION}.tama-cassette"
-          assets="$(gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+          assets="$(gh release view "${TAG}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
 
           if grep -qxF "${cassette}" <<< "${assets}" && grep -qxF "${cassette}.sha256" <<< "${assets}"; then
-            echo "GitHub Release ${GITHUB_REF_NAME} already has ${cassette}."
+            echo "GitHub Release ${TAG} already has ${cassette}."
             echo "complete=true" >> "${GITHUB_OUTPUT}"
           else
             echo "complete=false" >> "${GITHUB_OUTPUT}"
@@ -154,21 +184,23 @@ jobs:
         if: steps.release.outputs.complete != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ steps.version.outputs.version }}
           CASSETTE: ${{ steps.release.outputs.cassette }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           awk -v version="${VERSION}" '
             /^## / { found = ($2 == version); next }
             found { print }
           ' CHANGELOG.md > dist/notes.md
 
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+          if gh release view "${TAG}" >/dev/null 2>&1; then
             # The release exists without its assets: an earlier run stopped here.
-            gh release upload "${GITHUB_REF_NAME}" "dist/${CASSETTE}" "dist/${CASSETTE}.sha256" --clobber
+            gh release upload "${TAG}" "dist/${CASSETTE}" "dist/${CASSETTE}.sha256" --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" \
+            gh release create "${TAG}" \
               --verify-tag \
-              --title "${GITHUB_REF_NAME}" \
+              --title "${TAG}" \
               --notes-file dist/notes.md \
               "dist/${CASSETTE}" "dist/${CASSETTE}.sha256"
           fi
