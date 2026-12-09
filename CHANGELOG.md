@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.12 — 2026-12-09
+
+### Added
+
+- **Opt-in WebSocket receive backpressure.** Set
+  `:websocket_backpressure` to `true` on the Incus connection to pause socket
+  reads while decoded frames wait for a reader. Queue, message and stream
+  limits still apply. Connections keep their existing behavior by default.
 
 ### Release
 
