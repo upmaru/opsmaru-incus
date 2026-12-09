@@ -16,7 +16,7 @@ defmodule Opsmaru.Incus.WebSocketFailureTest do
     WebSocket
   }
 
-  alias Opsmaru.TestSupport.{HTTPFixture, TLSIdentity, TraceLock}
+  alias Opsmaru.TestSupport.{HTTPFixture, TLSIdentity, TraceLock, WebSocketFixture}
 
   setup do
     root = Path.join(System.tmp_dir!(), "op-wsf-#{System.unique_integer([:positive])}")
@@ -27,6 +27,43 @@ defmodule Opsmaru.Incus.WebSocketFailureTest do
   end
 
   for transport <- [:gen_tcp, :ssl] do
+    test "#{transport} opted-in receive pauses with a bounded queue and resumes in order",
+         %{root: root} do
+      {client, fixture, tag} =
+        peer(root, unquote(transport),
+          websocket_backpressure: true,
+          max_chunk_bytes: 16_384,
+          queue_limit: 4
+        )
+
+      assert {:ok, channel} = WebSocket.open(client, "/1.0/events")
+      assert_receive {:peer, ^tag, process}, 1_000
+
+      payloads = for index <- 1..128, do: <<index::32, 0::size(16_380 * 8)>>
+      frames = Enum.map(payloads, &WebSocketFixture.frame(2, &1))
+      send(process, {:stream, [frames, WebSocketFixture.frame(8, <<1000::16>>)]})
+
+      await_buffered(channel, System.monotonic_time(:millisecond) + 2_000)
+      ref = channel.ref
+      refute_receive {^ref, :error, _}, 100
+      assert :sys.get_state(channel.pid).queued in 1..4
+
+      assert {:ok, other} = WebSocket.open(client, "/1.0/events")
+      assert_receive {:peer, ^tag, _}, 1_000
+      assert :ok = WebSocket.close(other)
+
+      for payload <- payloads do
+        result = WebSocket.recv(channel, 2_000)
+
+        assert match?({:ok, {:binary, ^payload}}, result),
+               inspect({result, Process.info(self(), :messages)})
+      end
+
+      assert :eof = WebSocket.recv(channel, 2_000)
+      assert :ok = WebSocket.close(channel)
+      assert length(HTTPFixture.requests(fixture)) == 2
+    end
+
     test "#{transport} blocked writes retain deadline budgets despite delayed observation", %{
       root: root
     } do
@@ -167,6 +204,14 @@ defmodule Opsmaru.Incus.WebSocketFailureTest do
     end
   end
 
+  defp await_buffered(channel, deadline) do
+    if :sys.get_state(channel.pid).queued == 0 do
+      assert System.monotonic_time(:millisecond) < deadline
+      Process.sleep(1)
+      await_buffered(channel, deadline)
+    end
+  end
+
   defp small_socket_buffer(:ssl, socket), do: :ssl.setopts(socket, sndbuf: 1024)
   defp small_socket_buffer(:gen_tcp, socket), do: :inet.setopts(socket, sndbuf: 1024)
 
@@ -247,11 +292,7 @@ defmodule Opsmaru.Incus.WebSocketFailureTest do
 
                  send(owner, {:peer, ref, self()})
 
-                 receive do
-                   :drop -> :ok
-                 after
-                   peer_timeout -> :ok
-                 end
+                 peer_commands(adapter, socket, peer_timeout)
                end
              }
            end
@@ -284,5 +325,18 @@ defmodule Opsmaru.Incus.WebSocketFailureTest do
     }
 
     {client, fixture, ref}
+  end
+
+  defp peer_commands(adapter, socket, peer_timeout) do
+    receive do
+      {:stream, frames} ->
+        :ok = adapter.send(socket, frames)
+        peer_commands(adapter, socket, peer_timeout)
+
+      :drop ->
+        :ok
+    after
+      peer_timeout -> :ok
+    end
   end
 end
