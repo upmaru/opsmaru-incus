@@ -3,6 +3,8 @@ defmodule Opsmaru.Incus.WebSocket do
   Bounded owner-monitored native WebSocket channel. Messages are pulled, never
   accumulated in the caller mailbox. Overflow, framing failures and deadlines
   are visible; local closure never implies backend cancellation.
+  A connection can opt into pausing native socket reads while decoded frames
+  wait for its reader. One input batch can still exceed the queue limit.
   """
   use GenServer
   alias Opsmaru.Incus
@@ -204,7 +206,7 @@ defmodule Opsmaru.Incus.WebSocket do
   def handle_call({:recv, timeout}, from, state) do
     case :queue.out(state.queue) do
       {{:value, frame}, queue} ->
-        {:reply, {:ok, frame}, %{state | queue: queue, queued: state.queued - 1}}
+        dequeue(frame, %{state | queue: queue, queued: state.queued - 1})
 
       {:empty, _} ->
         tag = make_ref()
@@ -412,9 +414,43 @@ defmodule Opsmaru.Incus.WebSocket do
     {:ok, state}
   end
 
+  defp rearm(%{connection: %{websocket_backpressure: true}, queued: queued} = state)
+       when queued > 0,
+       do: {:ok, state}
+
+  defp rearm(%{connection: %{websocket_backpressure: true} = connection} = state) do
+    # Keep Mint in passive mode so it does not automatically rearm upon
+    # delivery. At most one native socket read is outstanding.
+    socket = Mint.HTTP.get_socket(state.conn)
+    options = [active: :once, buffer: connection.max_chunk_bytes]
+
+    result =
+      if connection.transport == :unix,
+        do: :inet.setopts(socket, options),
+        else: :ssl.setopts(socket, options)
+
+    case result do
+      :ok -> {:ok, state}
+      error -> error
+    end
+  end
+
   defp rearm(state) do
     with {:ok, conn} <- Mint.HTTP.set_mode(state.conn, :active), do: {:ok, %{state | conn: conn}}
   end
+
+  defp dequeue(frame, %{connection: %{websocket_backpressure: true}, queued: 0} = state) do
+    case rearm(state) do
+      {:ok, state} ->
+        {:reply, {:ok, frame}, state}
+
+      {:error, _} ->
+        {:stop, :normal, state} = stop_error(state, :channel_io)
+        {:stop, :normal, {:ok, frame}, state}
+    end
+  end
+
+  defp dequeue(frame, state), do: {:reply, {:ok, frame}, state}
 
   defp stop_error(state, kind) do
     error = %Error{kind: kind}
