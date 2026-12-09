@@ -157,11 +157,7 @@ defmodule Opsmaru.Incus.Connection do
     if connection.request_context, do: RequestContext.validate!(connection.request_context)
     validate_pool!(connection.pool)
 
-    unless is_boolean(connection.require_authenticated),
-      do: raise(ArgumentError, "require_authenticated must be a boolean")
-
-    unless is_boolean(connection.websocket_backpressure),
-      do: raise(ArgumentError, "websocket_backpressure must be a boolean")
+    validate_flags!(connection)
 
     selection!(connection.project)
     selection!(connection.member)
@@ -188,6 +184,13 @@ defmodule Opsmaru.Incus.Connection do
       do: raise(ArgumentError, "queue/chunk budgets exceed supported bounds")
 
     connection
+  end
+
+  defp validate_flags!(connection) do
+    for key <- [:require_authenticated, :websocket_backpressure] do
+      unless is_boolean(Map.fetch!(connection, key)),
+        do: raise(ArgumentError, "#{key} must be a boolean")
+    end
   end
 
   defp selection!(nil), do: nil
