@@ -9,6 +9,10 @@ defmodule Opsmaru.Incus.Connection do
   TLS verifies both trust and hostname. Secret files are opened only for an
   authorized call; paths are never included in diagnostics or Inspect output.
   Connections are privileged host configuration, not agent-selected URLs.
+
+  Set `:websocket_backpressure` to `true` for readers that may pause.
+  The channel waits for buffered frames to drain before reading from the
+  socket again. Queue, message and stream limits still apply.
   """
   @enforce_keys [:owner, :transport, :address]
   defstruct [
@@ -27,7 +31,8 @@ defmodule Opsmaru.Incus.Connection do
     stream_timeout: 60_000,
     max_stream_bytes: 1_073_741_824,
     max_chunk_bytes: 65_536,
-    queue_limit: 64
+    queue_limit: 64,
+    websocket_backpressure: false
   ]
 
   @type t :: %__MODULE__{}
@@ -152,8 +157,7 @@ defmodule Opsmaru.Incus.Connection do
     if connection.request_context, do: RequestContext.validate!(connection.request_context)
     validate_pool!(connection.pool)
 
-    unless is_boolean(connection.require_authenticated),
-      do: raise(ArgumentError, "require_authenticated must be a boolean")
+    validate_flags!(connection)
 
     selection!(connection.project)
     selection!(connection.member)
@@ -180,6 +184,13 @@ defmodule Opsmaru.Incus.Connection do
       do: raise(ArgumentError, "queue/chunk budgets exceed supported bounds")
 
     connection
+  end
+
+  defp validate_flags!(connection) do
+    for key <- [:require_authenticated, :websocket_backpressure] do
+      unless is_boolean(Map.fetch!(connection, key)),
+        do: raise(ArgumentError, "#{key} must be a boolean")
+    end
   end
 
   defp selection!(nil), do: nil

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.12 — 2026-12-09
+
+### Added
+
+- **Opt-in WebSocket receive backpressure.** Set
+  `:websocket_backpressure` to `true` on the Incus connection to pause socket
+  reads while decoded frames wait for a reader. Queue, message and stream
+  limits still apply. Connections keep their existing behavior by default.
+
+### Release
+
+- Merging a `release/<version>` pull request into `main` now publishes the
+  release, instead of pushing a `v*` tag. The release workflow runs on pushes
+  to `main` and publishes only when the push is the merge of exactly one
+  `release/<version>` pull request from this repository, `<version>` is the
+  `mix.exs` version, and `CHANGELOG.md` has a dated, non-empty section for it.
+  Once Hex serves the package and docs, it creates the tag `v<version>` at
+  the merge commit and the GitHub Release with the tama-dex cassette. Pushing
+  a tag by hand publishes nothing. A tag already at another commit stops the
+  run before anything is uploaded. `.github/release-runbook.md` describes the
+  process.
+
 ## 0.2.11 — 2026-12-04
 
 The native gateway's raw SFTP/NBD relay works behind a host listener on
