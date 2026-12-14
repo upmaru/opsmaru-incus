@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- Upgraded the dev/test-only `tama_dex` dependency to `~> 0.3.0`. Its 0.3
+  release renamed every `Tama.Dex` module to `TamaDEX` without compatibility
+  aliases, so the test adapter, the cassette verification script and the
+  client-only consumer check now use the new namespace. The
+  `tama-operations/1` documents, the `mix tama.dex.cassette` command, the
+  cassettes and the indexes are unchanged, and the package still never
+  fetches tama_dex at runtime.
+
 ### Release
 
 - Merging a `release/<version>` pull request into `main` now publishes the
