@@ -24,10 +24,10 @@ case sha_path |> File.read!() |> String.split() do
 end
 
 {:ok, _} = Application.ensure_all_started(:tama_dex)
-{:ok, index} = Tama.Dex.Index.start_link(path: :memory)
+{:ok, index} = TamaDEX.Index.start_link(path: :memory)
 
 imported =
-  case Tama.Dex.import(index, path, sha256: sha256) do
+  case TamaDEX.import(index, path, sha256: sha256) do
     {:ok, imported} -> imported
     {:error, reason} -> fail.("import failed: #{inspect(reason)}")
   end
@@ -51,16 +51,16 @@ for {source, operation} <- [
       {"opsmaru_incus_native", "incus_native_delete_instance"}
     ] do
   {:ok, %{results: results}} =
-    Tama.Dex.search(index, operation, scopes: scopes, source: source, cassette: "opsmaru_incus")
+    TamaDEX.search(index, operation, scopes: scopes, source: source, cassette: "opsmaru_incus")
 
   if not Enum.any?(results, &(&1.operation_id == operation and &1.cassette_version == version)),
     do: fail.("#{operation} is not searchable in #{source}")
 end
 
 # A host without the pin still gets the same index, rebuilt from the documents.
-{:ok, unpinned} = Tama.Dex.Index.start_link(path: :memory)
+{:ok, unpinned} = TamaDEX.Index.start_link(path: :memory)
 
-case Tama.Dex.import(unpinned, path) do
+case TamaDEX.import(unpinned, path) do
   {:ok, %{mode: :rebuild, digest: digest}} when digest == imported.digest -> :ok
   other -> fail.("unpinned import returned #{inspect(other)}")
 end

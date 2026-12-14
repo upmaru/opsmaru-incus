@@ -95,8 +95,9 @@ defmodule OpsmaruIncus.MixProject do
       {:teals, "~> 0.1", only: :test},
       # Validates the operation documents and builds the release cassette. Never a
       # runtime dependency: the documents are plain data and consumers do not
-      # fetch it.
-      {:tama_dex, "~> 0.1", only: [:dev, :test], runtime: false},
+      # fetch it. 0.3 renamed Tama.Dex to TamaDEX; hosts that still use the old
+      # namespace pin their own compatible minor.
+      {:tama_dex, "~> 0.3.0", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]

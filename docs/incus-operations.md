@@ -247,13 +247,13 @@ form, `{"error": error}`, so a host executor wraps the error map:
 
 ```elixir
 defmodule Macus.IncusExecutor do
-  @behaviour Tama.Dex.Executor
+  @behaviour TamaDEX.Executor
   alias Opsmaru.Incus.Operations.{Composite, Native}
 
   # One adapter serves both sources; the host module and the verified scopes
   # are the same. tama-dex passes the scopes it checked and the host's caller.
   @impl true
-  def execute(%Tama.Dex.Call{} = call, input) do
+  def execute(%TamaDEX.Call{} = call, input) do
     options = [host: Macus.IncusHost, caller: call.context, scopes: call.scopes]
 
     case run(call.source).(call.operation_id, input, options) do
@@ -267,10 +267,10 @@ defmodule Macus.IncusExecutor do
 end
 
 # At start, or instead of importing the release cassette:
-{:ok, _} = Tama.Dex.load(index, Composite.openapi(), cassette: "opsmaru_incus")
-{:ok, _} = Tama.Dex.load(index, Native.openapi(), cassette: "opsmaru_incus")
+{:ok, _} = TamaDEX.load(index, Composite.openapi(), cassette: "opsmaru_incus")
+{:ok, _} = TamaDEX.load(index, Native.openapi(), cassette: "opsmaru_incus")
 
-Tama.Dex.execute(index, "opsmaru_incus", "incus_native_get_instance", %{"name" => "web"},
+TamaDEX.execute(index, "opsmaru_incus", "incus_native_get_instance", %{"name" => "web"},
   scopes: verified_scopes,
   context: verified_caller,
   executors: %{
