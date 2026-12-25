@@ -168,7 +168,9 @@ defmodule Opsmaru.Incus.GatewayWebSocketReferenceTest do
     on_exit(fn -> GatewayServer.stop(ref) end)
     connection = Connection.unix!(HTTPFixture.endpoint(fixture).socket, owner: :fixture)
 
+    # Gateway pings interleave with every exchange, as those of incusd do.
     mount(context, connection,
+      ping_interval: 20,
       host_config: %{
         authorize: fn request ->
           if request.peer.certificate == client.der,

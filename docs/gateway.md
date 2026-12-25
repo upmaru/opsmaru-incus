@@ -426,7 +426,7 @@ frames the adapter never received, are not counted.
 | `:unsupported` | the protocol, adapter or certificate action is not available |
 | `:revoked` | the grant expired or was revoked during the exchange |
 | `:admission` | the admission process stopped during the exchange |
-| `:idle` | the caller or backend was silent for `idle_timeout`, or a request body did not arrive in time |
+| `:idle` | the caller or backend was silent for `idle_timeout`, a WebSocket caller stopped answering for `ping_timeout`, or a request body did not arrive in time |
 | `:lifetime` | `max_lifetime` expired |
 | `:limit` | a path, query, header, body, frame or queue limit was exceeded |
 | `:backend` | the backend could not be reached, failed, or sent an invalid response |
@@ -461,6 +461,8 @@ bytes, responses, deadlines, revocation or retry decisions.
 | --- | --- |
 | `callback_timeout` | 1 s |
 | `idle_timeout` | the connection's `stream_timeout` (60 s) |
+| `ping_interval` | 8 s (maximum 10 s; WebSockets only) |
+| `ping_timeout` | the larger of 120 s and `idle_timeout` (WebSockets only) |
 | `max_lifetime` | 1 hour |
 | `max_request_bytes`, `max_response_bytes` | the connection's `max_stream_bytes` (1 GiB) |
 | `max_chunk_bytes` | the connection's `max_chunk_bytes` (64 KiB) |
@@ -522,12 +524,62 @@ console POST, a channel GET or a redirect.
 Exec stdin/stdout/stderr, console data, event JSON and native resize/signal/exit
 text retain their message type and payload. Ping/pong are RFC controls local to
 each independently negotiated hop: Cowboy answers caller pings with the same
-payload; the backend relay answers backend pings. They are distinct from Incus
+payload; the backend relay answers backend pings; and the gateway pings the
+caller itself (see [Keepalive](#keepalive)). They are distinct from Incus
 JSON control messages. Backend close codes/reasons and queued final messages
 are preserved. Caller close is propagated locally where possible. EOF or a
 gateway failure closes the channel visibly; neither implies that an Incus
 operation was canceled or completed. Reconcile with the original native
 operation URL and authoritative operation metadata after interruption.
+
+### Keepalive
+
+The gateway pings every WebSocket caller each `ping_interval`, starting one
+interval after the upgrade, with the payload `keepalive` that incusd uses. The
+official client needs this: since 7.5 its events connection fails after 30 s
+without a frame or a ping. The pings of Incus are not forwarded, because Incus
+does not ping consoles and because the relay stops reading from Incus while a
+slow caller drains its output.
+
+A caller from which no byte arrives for `ping_timeout` is closed with code 1000
+up to a tenth of `ping_timeout` later. Its backend connection and admission
+slot are released, and the exchange reports `:idle`. When this applies depends
+on the channel:
+
+| Channel | Caller that has answered a ping | Caller that never answered | Backend falls silent |
+| --- | --- | --- | --- |
+| Incus pings it (events, exec) | `ping_timeout` | `ping_timeout` | `idle_timeout` |
+| Incus does not ping it (console, migration) | the sooner of `ping_timeout` and `idle_timeout` after its last answer | `idle_timeout` | stays open while the caller answers |
+
+On a channel without backend pings, any traffic restarts `idle_timeout`,
+including output that a vanished caller no longer reads. `ping_timeout` still
+ends that exchange if the caller ever answered.
+
+- **A quiet console stays open** while its client answers. The official
+  `incus console` never reads its control channel and so never answers there.
+  That channel still reaches `idle_timeout` when the window is not resized, and
+  incusd then ends the console. Raise `idle_timeout` for long console sessions
+  with that client.
+- **A slow caller that keeps reading is not closed.** Any received byte counts,
+  including part of a large frame. The time in which the gateway has paused
+  reading from the caller does not count, and a blocked write hardly does. A
+  caller answers a ping only after reading the output in front of it, so the
+  gateway also adds a ping between messages at least every 256 KiB of output.
+  With the default limit, a caller has to read about 2 KiB/s.
+- **One message larger than 256 KiB gives more time**, because no ping fits
+  inside it: `ping_timeout` for each 256 KiB, until the caller answers a ping
+  sent after the message. That ping has the payload `keepalive-<n>`. A caller
+  that vanishes behind one 8 MiB message can therefore hold its slot for 64
+  minutes with a `ping_timeout` of 120 s, unless `max_lifetime` (1 hour by
+  default) ends the exchange first.
+- **A caller that does not read at all is closed**, even if it is alive, such
+  as a shell held with Ctrl-S or `| less` for longer than `ping_timeout`. The
+  gateway cannot tell it apart from a caller that lost its network.
+- **`ping_timeout` below `idle_timeout`** can close an Incus server that
+  answered at the start of a copy and then leaves its control channel unread
+  during the transfer. The default avoids this.
+
+### Ownership and limits
 
 Each channel holds one admission slot until its local relay terminates. The
 slot moves atomically from the Plug worker to the relay without reacquiring
@@ -576,6 +628,7 @@ Resource limits are explicit:
 `test/gateway_web_socket_test.exs` records protocol, denial, partial-handshake,
 large simultaneous duplex, active overflow, both blocked directions, busy and
 silent deadlines, TLS separation, ownership and redaction evidence.
+`test/gateway_web_socket_keepalive_test.exs` records the keepalive rules above.
 `test/gateway_web_socket_reference_test.exs` runs the unchanged pinned Incus
 v7.0.1 Go exec, console, events and operation-WebSocket drivers through a
 mutual-TLS gateway. Exec output/exit metadata and static/dynamic console results

@@ -554,7 +554,7 @@ defmodule Opsmaru.Incus.GatewayWebSocketTest do
     relay = self()
     old = make_ref()
     current = make_ref()
-    state = %{relay: relay, input_paused: current}
+    state = %{relay: relay, input_paused: current, answers: false, unpinged: 0}
     assert {[], ^state} = WebSocket.websocket_info({:gateway_ws_resume, relay, old}, state)
 
     assert {[{:active, true}], %{input_paused: nil}} =
@@ -1020,8 +1020,13 @@ defmodule Opsmaru.Incus.GatewayWebSocketTest do
     channel
   end
 
+  # The gateway's own pings are covered by gateway_web_socket_keepalive_test.exs.
   defp recv_frame(channel, timeout \\ 3_000) do
     case Process.get(channel.cursor) do
+      {conn, socket, [{:ping, "keepalive" <> _} | frames]} ->
+        Process.put(channel.cursor, {conn, socket, frames})
+        recv_frame(channel, timeout)
+
       {conn, socket, [frame | frames]} ->
         Process.put(channel.cursor, {conn, socket, frames})
         frame
