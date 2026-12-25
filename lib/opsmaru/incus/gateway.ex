@@ -30,6 +30,7 @@ defmodule Opsmaru.Incus.Gateway do
     * `:ping_timeout` - how long a WebSocket caller may stay silent in ms once
       it has answered a ping or Incus has pinged the channel (default: the
       larger of 120000 and `:idle_timeout`; at least twice `:ping_interval`).
+      One message larger than 256 KiB gives it this time for each 256 KiB.
       A value below `:idle_timeout` can close a live caller that does not read
       a quiet channel for that long, such as an Incus server during a copy.
     * `:max_lifetime` - absolute budget for one relayed exchange in ms

@@ -98,6 +98,34 @@ defmodule Opsmaru.Incus.GatewayWebSocketKeepaliveTest do
     close(channel)
   end
 
+  test "one large message gives a slow client time in proportion to its size", context do
+    fixture = backend_ws(context, pings: 50, wire: "")
+    mount_ws(context, fixture, ping_interval: 400, ping_timeout: 800, idle_timeout: 20_000)
+    channel = open(context)
+    socket = Mint.HTTP.get_socket(channel.conn)
+    :ok = :inet.setopts(socket, recbuf: 8_388_608, buffer: 16_384)
+    assert_receive {:backend_socket, transport, backend}, 1_000
+
+    writer =
+      Task.async(fn ->
+        :ok = transport.send(backend, WebSocketFixture.frame(2, :binary.copy(<<7>>, 1_048_576)))
+        :ok = transport.send(backend, WebSocketFixture.frame(2, "end"))
+      end)
+
+    # No ping fits inside the message, and reading it takes twice the limit.
+    {received, elapsed} = timed(fn -> read_slowly(channel, 1_048_579, 25) end)
+    assert received == 1_048_579
+    assert elapsed > 1_500
+    assert Admission.count(context.admission) == 1
+    refute_received {:stopped, _}
+    Task.await(writer)
+
+    # The client answered behind the message, so the ordinary limit is back.
+    {_, waited} = timed(fn -> assert_receive {:stopped, :idle}, 5_000 end)
+    assert waited in 400..2_000
+    close(channel)
+  end
+
   test "time in which the gateway does not read the client does not count", context do
     fixture = backend_ws(context, pings: 50, gated: true)
     mount_ws(context, fixture, ping_interval: 100, ping_timeout: 300, idle_timeout: 10_000)

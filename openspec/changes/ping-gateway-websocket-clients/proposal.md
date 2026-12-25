@@ -11,7 +11,7 @@ The gateway answers the pings of Incus itself and never pings its own WebSocket 
 
 - The gateway pings every WebSocket client itself, every `ping_interval` (default 8 s, at most 10 s).
 - A client that stops answering is closed after `ping_timeout` (default: the larger of 120 s and `idle_timeout`), and its backend connection and admission slot are released. The limit applies once the client has answered a ping, or once Incus has pinged the channel.
-- The timer measures bytes from the caller. It stands still while the gateway has paused reading from the caller, and output carries an extra ping every 256 KiB, so a slow client that is still reading keeps answering.
+- The timer measures bytes from the caller. It stands still while the gateway has paused reading from the caller, and output carries an extra ping at least every 256 KiB between messages, so a slow client that is still reading keeps answering. A larger single message gives it proportionally more time.
 - On a channel that Incus does not ping, such as a console, an answer from the client counts as caller activity for `idle_timeout`.
 
 ## Capabilities

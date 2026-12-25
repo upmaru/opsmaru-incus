@@ -13,8 +13,9 @@
   pings of Incus kept such an exec or events exchange alive. A client that
   stops answering is now closed after `ping_timeout` (default: the larger of
   120 s and `idle_timeout`) and reports `:idle`. A slow client that is still
-  reading is not affected. A client that is alive but reads nothing for that
-  long, such as a shell held with Ctrl-S, is closed too.
+  reading is not affected: one message above 256 KiB gives it `ping_timeout`
+  for each 256 KiB. A client that is alive but reads nothing for that long,
+  such as a shell held with Ctrl-S, is closed too.
 - **A quiet console outlives `idle_timeout`** while its client answers pings.
   Incus does not ping consoles. The official `incus console` still ends at
   `idle_timeout`, because it never reads its control channel. See "Keepalive"

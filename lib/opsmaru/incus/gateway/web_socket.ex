@@ -7,17 +7,19 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
     ping/pong negotiation is local to each independently negotiated connection;
     backend close codes/reasons are preserved. No Phoenix framing is added.
 
-    The gateway pings the caller itself, every `:ping_interval` and after every
-    256 KiB of output. A caller that has answered, or whose channel Incus
-    pings, is closed when no byte arrives from it for `:ping_timeout`.
+    The gateway pings the caller itself, every `:ping_interval` and at least
+    every 256 KiB of output between messages. A caller that has answered, or
+    whose channel Incus pings, is closed when no byte arrives from it for
+    `:ping_timeout`, or for that time per 256 KiB of a larger message.
     """
     alias Opsmaru.Incus.Gateway.{Exchange, Failure, Headers, HTTPRelay, WebSocketRelay}
 
     # The payload incusd uses.
-    @ping {:ping, "keepalive"}
+    @ping "keepalive"
     # A caller answers a ping only after reading the output queued before it.
     # Pings at this distance let a slow caller answer while it works through a
-    # backlog.
+    # backlog. Cowboy cannot send a message in fragments, so no ping fits inside
+    # one: a larger message extends the time to answer instead.
     @ping_bytes 262_144
 
     def upgrade(conn, gateway, request, admitted) do
@@ -160,7 +162,10 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
               clock: clock,
               pinged: pinged,
               answers: false,
-              unpinged: 0
+              unpinged: 0,
+              ping: @ping,
+              pings: 0,
+              allowance: 1
             })
 
           if pinged, do: expect_answers(state), else: {[], state}
@@ -184,7 +189,18 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
     # backend from the idle timeout.
     def websocket_handle(control, state) do
       unless state.pinged, do: WebSocketRelay.caller_alive(state.clock)
-      if pong?(control), do: expect_answers(state), else: {[], state}
+
+      cond do
+        caught_up?(control, state) ->
+          state = %{state | answers: true, ping: @ping, allowance: 1}
+          {answer_timer(state), state}
+
+        pong?(control) ->
+          expect_answers(state)
+
+        true ->
+          {[], state}
+      end
     end
 
     def websocket_info({:gateway_ws_frames, relay, frames}, %{relay: relay} = state) do
@@ -194,7 +210,7 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
 
     def websocket_info({:gateway_ws_ping, relay}, %{relay: relay} = state) do
       schedule_ping(state)
-      {[@ping], %{state | unpinged: 0}}
+      ping(state)
     end
 
     def websocket_info({:gateway_ws_pinged, relay}, %{relay: relay} = state),
@@ -209,7 +225,7 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
           {:gateway_ws_resume, relay, ref},
           %{relay: relay, input_paused: ref} = state
         ),
-        do: {resume(state), %{state | input_paused: nil}}
+        do: resume(%{state | input_paused: nil})
 
     def websocket_info({:gateway_ws_close, relay, code, reason}, %{relay: relay} = state),
       do: {[{:close, code, reason}], state}
@@ -228,30 +244,62 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
     defp expect_answers(%{answers: true} = state), do: {[], state}
 
     defp expect_answers(state) do
-      commands = if state.input_paused, do: [], else: [answer_within(state.ping_timeout)]
-      {commands, %{state | answers: true}}
+      state = %{state | answers: true}
+      {answer_timer(state), state}
     end
 
     # Answers cannot be read while input is paused, so the timer stops too.
     defp pause(%{answers: true}), do: [{:active, false}, answer_within(:infinity)]
     defp pause(_), do: [{:active, false}]
 
-    defp resume(%{answers: true} = state),
-      do: [{:active, true}, answer_within(state.ping_timeout)]
+    # No pings were added to the output while input was paused.
+    defp resume(state) do
+      {pings, state} = if state.unpinged >= @ping_bytes, do: ping(state), else: {[], state}
+      {[{:active, true} | answer_timer(state)] ++ pings, state}
+    end
 
-    defp resume(_), do: [{:active, true}]
+    defp answer_timer(%{answers: true, input_paused: nil} = state),
+      do: [answer_within(state.ping_timeout * state.allowance)]
+
+    defp answer_timer(_), do: []
 
     defp answer_within(timeout), do: {:set_options, %{idle_timeout: timeout}}
 
-    defp mark({kind, payload} = frame, state) when kind in [:text, :binary] do
-      unpinged = state.unpinged + byte_size(payload)
-
-      if unpinged >= @ping_bytes and state.input_paused == nil,
-        do: {[frame, @ping], %{state | unpinged: 0}},
-        else: {[frame], %{state | unpinged: unpinged}}
+    # A ping behind more than @ping_bytes of output gets a payload of its own.
+    # Its answer shows that the caller has read that output and ends the longer
+    # allowance. Later pings repeat it, as a caller may answer only the latest.
+    defp ping(%{unpinged: bytes} = state) when bytes > @ping_bytes do
+      allowance = max(state.allowance, div(bytes + @ping_bytes - 1, @ping_bytes))
+      pings = state.pings + 1
+      ping = "#{@ping}-#{pings}"
+      raised = allowance > state.allowance
+      state = %{state | unpinged: 0, ping: ping, pings: pings, allowance: allowance}
+      {[{:ping, ping} | if(raised, do: answer_timer(state), else: [])], state}
     end
 
+    defp ping(state), do: {[{:ping, state.ping}], %{state | unpinged: 0}}
+
+    defp mark({kind, payload} = frame, %{input_paused: nil} = state)
+         when kind in [:text, :binary] do
+      size = byte_size(payload)
+
+      {before, state} =
+        if state.unpinged > 0 and state.unpinged + size > @ping_bytes,
+          do: ping(state),
+          else: {[], state}
+
+      state = %{state | unpinged: state.unpinged + size}
+      {behind, state} = if state.unpinged >= @ping_bytes, do: ping(state), else: {[], state}
+      {before ++ [frame | behind], state}
+    end
+
+    defp mark({kind, payload} = frame, state) when kind in [:text, :binary],
+      do: {[frame], %{state | unpinged: state.unpinged + byte_size(payload)}}
+
     defp mark(frame, state), do: {[frame], state}
+
+    defp caught_up?({:pong, ping}, %{ping: ping, allowance: allowance}), do: allowance > 1
+    defp caught_up?(_, _), do: false
 
     defp pong?(:pong), do: true
     defp pong?({:pong, _}), do: true

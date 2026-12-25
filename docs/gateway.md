@@ -564,8 +564,14 @@ ends that exchange if the caller ever answered.
   including part of a large frame. The time in which the gateway has paused
   reading from the caller does not count, and a blocked write hardly does. A
   caller answers a ping only after reading the output in front of it, so the
-  gateway also adds a ping after every 256 KiB of output. With the default
-  limit, a caller has to read about 2 KiB/s.
+  gateway also adds a ping between messages at least every 256 KiB of output.
+  With the default limit, a caller has to read about 2 KiB/s.
+- **One message larger than 256 KiB gives more time**, because no ping fits
+  inside it: `ping_timeout` for each 256 KiB, until the caller answers a ping
+  sent after the message. That ping has the payload `keepalive-<n>`. A caller
+  that vanishes behind one 8 MiB message can therefore hold its slot for 64
+  minutes with a `ping_timeout` of 120 s, unless `max_lifetime` (1 hour by
+  default) ends the exchange first.
 - **A caller that does not read at all is closed**, even if it is alive, such
   as a shell held with Ctrl-S or `| less` for longer than `ping_timeout`. The
   gateway cannot tell it apart from a caller that lost its network.
