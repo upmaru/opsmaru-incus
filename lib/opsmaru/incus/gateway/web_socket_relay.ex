@@ -48,7 +48,15 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
 
     def commit(pid), do: call(pid, :commit)
     def adopt(pid), do: call(pid, :adopt)
+
+    # Returns the exchange's activity clock and whether Incus has pinged this
+    # channel. A first ping after that is reported as `:gateway_ws_pinged`.
     def attach(pid), do: call(pid, {:attach, self()})
+
+    # The caller answered on a channel Incus does not ping. Written directly:
+    # a message per control frame would let a caller flood the relay.
+    def caller_alive(clock), do: :atomics.put(clock, 1, now())
+
     def ack(pid), do: GenServer.cast(pid, :ack)
     def send_frame(pid, frame), do: call(pid, {:frame, frame})
     def close(pid, frame \\ :close), do: call(pid, {:close, frame})
@@ -102,6 +110,7 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
             pending: nil,
             handed: false,
             attached: false,
+            pinged: false,
             received: 0,
             written: 0,
             writer: nil,
@@ -235,7 +244,7 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
         receive do
           {^ref, :attached} ->
             send(self(), :deliver)
-            {:reply, :ok, %{state | attached: true}}
+            {:reply, {:ok, state.clock, state.pinged}, %{state | attached: true}}
         after
           100 -> {:stop, :normal, :closed, interrupted(state, :killed)}
         end
@@ -399,7 +408,7 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
 
     defp controls(state, [{:ping, payload} | tail], frames) do
       case enqueue(state, {:pong, payload}) do
-        {:ok, state} -> controls(state, tail, frames)
+        {:ok, state} -> controls(pinged(state), tail, frames)
         _ -> :error
       end
     end
@@ -415,6 +424,13 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
       do: {:ok, state, Enum.reverse([{:close, code, reason} | frames])}
 
     defp controls(state, [frame | tail], frames), do: controls(state, tail, [frame | frames])
+
+    defp pinged(%{pinged: true} = state), do: state
+
+    defp pinged(state) do
+      if state.attached, do: send(state.owner, {:gateway_ws_pinged, self()})
+      %{state | pinged: true}
+    end
 
     defp enqueue(%{writer: nil} = state, frame), do: encode(state, frame)
     defp enqueue(%{writing: nil} = state, frame), do: {:ok, dispatch_write(state, frame)}

@@ -25,6 +25,13 @@ defmodule Opsmaru.Incus.Gateway do
     * `:callback_timeout` - per host callback budget in ms (default 1000).
     * `:idle_timeout` - longest silence from the backend or caller in ms
       (default: the connection's `stream_timeout`).
+    * `:ping_interval` - how often the gateway pings a WebSocket caller in ms
+      (default 8000, maximum 10000).
+    * `:ping_timeout` - how long a WebSocket caller may stay silent in ms once
+      it has answered a ping or Incus has pinged the channel (default: the
+      larger of 120000 and `:idle_timeout`; at least twice `:ping_interval`).
+      A value below `:idle_timeout` can close a live caller that does not read
+      a quiet channel for that long, such as an Incus server during a copy.
     * `:max_lifetime` - absolute budget for one relayed exchange in ms
       (default 1 hour).
     * `:max_request_bytes` / `:max_response_bytes` - body budgets (default:
@@ -51,9 +58,11 @@ defmodule Opsmaru.Incus.Gateway do
     :host_config,
     :admission,
     :idle_timeout,
+    :ping_timeout,
     :max_request_bytes,
     :max_response_bytes,
     :max_chunk_bytes,
+    ping_interval: 8_000,
     recheck_interval: 5_000,
     max_identity_bytes: 1_048_576,
     callback_timeout: 1_000,
@@ -73,6 +82,8 @@ defmodule Opsmaru.Incus.Gateway do
     :max_identity_bytes,
     :callback_timeout,
     :idle_timeout,
+    :ping_interval,
+    :ping_timeout,
     :max_lifetime,
     :max_request_bytes,
     :max_response_bytes,
@@ -109,6 +120,15 @@ defmodule Opsmaru.Incus.Gateway do
     bounded!(gateway.max_identity_bytes, 1..4_194_304, "max_identity_bytes")
     bounded!(gateway.callback_timeout, 1..30_000, "callback_timeout")
     bounded!(gateway.idle_timeout, 1..3_600_000, "idle_timeout")
+    bounded!(gateway.ping_interval, 10..10_000, "ping_interval")
+
+    # Two minutes is the TCP user timeout incusd sets on an exec connection.
+    gateway = %{
+      gateway
+      | ping_timeout: gateway.ping_timeout || max(120_000, gateway.idle_timeout)
+    }
+
+    bounded!(gateway.ping_timeout, (2 * gateway.ping_interval)..3_600_000, "ping_timeout")
     bounded!(gateway.max_lifetime, 1..86_400_000, "max_lifetime")
     bounded!(gateway.max_request_bytes, 0..1_099_511_627_776, "max_request_bytes")
     bounded!(gateway.max_response_bytes, 0..1_099_511_627_776, "max_response_bytes")

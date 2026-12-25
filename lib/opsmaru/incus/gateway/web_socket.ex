@@ -6,8 +6,19 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
     Data and native JSON control messages are relayed unchanged. RFC 6455
     ping/pong negotiation is local to each independently negotiated connection;
     backend close codes/reasons are preserved. No Phoenix framing is added.
+
+    The gateway pings the caller itself, every `:ping_interval` and after every
+    256 KiB of output. A caller that has answered, or whose channel Incus
+    pings, is closed when no byte arrives from it for `:ping_timeout`.
     """
     alias Opsmaru.Incus.Gateway.{Exchange, Failure, Headers, HTTPRelay, WebSocketRelay}
+
+    # The payload incusd uses.
+    @ping {:ping, "keepalive"}
+    # A caller answers a ping only after reading the output queued before it.
+    # Pings at this distance let a slow caller answer while it works through a
+    # backlog.
+    @ping_bytes 262_144
 
     def upgrade(conn, gateway, request, admitted) do
       exchange = HTTPRelay.exchange(conn)
@@ -33,12 +44,18 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
           conn
           |> Plug.Conn.upgrade_adapter(
             :websocket,
-            {__MODULE__, %{relay: relay, exchange: exchange},
+            {__MODULE__,
+             %{
+               relay: relay,
+               exchange: exchange,
+               ping_interval: gateway.ping_interval,
+               ping_timeout: gateway.ping_timeout
+             },
              %{
                compress: false,
                active_n: 1,
                # The relay watchdog guards both directions. Cowboy's receive-only
-               # timer also expires during a valid backend-to-frontend stream.
+               # timer guards the caller once `expect_answers/1` starts it.
                idle_timeout: :infinity,
                max_frame_size:
                  min(gateway.max_request_bytes, gateway.connection.max_response_bytes),
@@ -133,27 +150,55 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
 
     def websocket_init(state) do
       case WebSocketRelay.attach(state.relay) do
-        :ok -> {[], Map.merge(state, %{monitor: Process.monitor(state.relay), input_paused: nil})}
-        _ -> {[{:close, 1011, "Gateway channel ended"}], state}
+        {:ok, clock, pinged} ->
+          schedule_ping(state)
+
+          state =
+            Map.merge(state, %{
+              monitor: Process.monitor(state.relay),
+              input_paused: nil,
+              clock: clock,
+              pinged: pinged,
+              answers: false,
+              unpinged: 0
+            })
+
+          if pinged, do: expect_answers(state), else: {[], state}
+
+        _ ->
+          {[{:close, 1011, "Gateway channel ended"}], state}
       end
     end
 
     def websocket_handle({kind, payload}, state) when kind in [:text, :binary] do
       case WebSocketRelay.send_frame(state.relay, {kind, payload}) do
         :ok -> {[], state}
-        {:pause, ref} -> {[{:active, false}], %{state | input_paused: ref}}
+        {:pause, ref} -> {pause(state), %{state | input_paused: ref}}
         _ -> {[{:close, 1011, "Gateway channel ended"}], state}
       end
     end
 
-    # Cowboy answers ping automatically. These are hop-local RFC controls,
-    # distinct from native Incus JSON resize/signal/exit control messages.
-    def websocket_handle(_, state), do: {[], state}
+    # Hop-local RFC controls, distinct from native Incus JSON resize/signal/exit
+    # control messages. Cowboy answers a ping itself. Where Incus pings the
+    # channel it must keep doing so: a caller's answer does not hide a silent
+    # backend from the idle timeout.
+    def websocket_handle(control, state) do
+      unless state.pinged, do: WebSocketRelay.caller_alive(state.clock)
+      if pong?(control), do: expect_answers(state), else: {[], state}
+    end
 
     def websocket_info({:gateway_ws_frames, relay, frames}, %{relay: relay} = state) do
       send(self(), {:gateway_ws_ack, relay})
-      {frames, state}
+      Enum.flat_map_reduce(frames, state, &mark/2)
     end
+
+    def websocket_info({:gateway_ws_ping, relay}, %{relay: relay} = state) do
+      schedule_ping(state)
+      {[@ping], %{state | unpinged: 0}}
+    end
+
+    def websocket_info({:gateway_ws_pinged, relay}, %{relay: relay} = state),
+      do: expect_answers(%{state | pinged: true})
 
     def websocket_info({:gateway_ws_ack, relay}, %{relay: relay} = state) do
       WebSocketRelay.ack(relay)
@@ -164,7 +209,7 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
           {:gateway_ws_resume, relay, ref},
           %{relay: relay, input_paused: ref} = state
         ),
-        do: {[{:active, true}], %{state | input_paused: nil}}
+        do: {resume(state), %{state | input_paused: nil}}
 
     def websocket_info({:gateway_ws_close, relay, code, reason}, %{relay: relay} = state),
       do: {[{:close, code, reason}], state}
@@ -173,6 +218,44 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
       do: {[{:close, 1011, "Gateway channel ended"}], state}
 
     def websocket_info(_, state), do: {[], state}
+
+    defp schedule_ping(state),
+      do: Process.send_after(self(), {:gateway_ws_ping, state.relay}, state.ping_interval)
+
+    # Cowboy's timer restarts on every byte received, so part of a large frame
+    # counts. It has ten steps, and a blocked write to the caller delays it
+    # instead of using it up.
+    defp expect_answers(%{answers: true} = state), do: {[], state}
+
+    defp expect_answers(state) do
+      commands = if state.input_paused, do: [], else: [answer_within(state.ping_timeout)]
+      {commands, %{state | answers: true}}
+    end
+
+    # Answers cannot be read while input is paused, so the timer stops too.
+    defp pause(%{answers: true}), do: [{:active, false}, answer_within(:infinity)]
+    defp pause(_), do: [{:active, false}]
+
+    defp resume(%{answers: true} = state),
+      do: [{:active, true}, answer_within(state.ping_timeout)]
+
+    defp resume(_), do: [{:active, true}]
+
+    defp answer_within(timeout), do: {:set_options, %{idle_timeout: timeout}}
+
+    defp mark({kind, payload} = frame, state) when kind in [:text, :binary] do
+      unpinged = state.unpinged + byte_size(payload)
+
+      if unpinged >= @ping_bytes and state.input_paused == nil,
+        do: {[frame, @ping], %{state | unpinged: 0}},
+        else: {[frame], %{state | unpinged: unpinged}}
+    end
+
+    defp mark(frame, state), do: {[frame], state}
+
+    defp pong?(:pong), do: true
+    defp pong?({:pong, _}), do: true
+    defp pong?(_), do: false
 
     def terminate({:remote, code, reason}, _, state),
       do: WebSocketRelay.close(state.relay, {:close, code, reason})
