@@ -143,9 +143,11 @@ defmodule Opsmaru.Incus.GatewayWebSocketKeepaliveTest do
 
     assert_receive {:backend_gated, gate}, 2_000
     eventually(fn -> :sys.get_state(relay).input_paused != nil end)
-    # Three times the limit without one byte read from the client.
-    Process.sleep(1_000)
-    assert :sys.get_state(relay).input_paused != nil
+    paused = :sys.get_state(relay).input_paused
+    # Three times the limit without one byte read from the client. Its pings go
+    # on: a client may need a frame in time while its own upload is stalled.
+    pinged_for(channel, 1_000)
+    assert :sys.get_state(relay).input_paused == paused
     assert Admission.count(context.admission) == 1
 
     send(gate, :release)
@@ -208,6 +210,14 @@ defmodule Opsmaru.Incus.GatewayWebSocketKeepaliveTest do
     assert {:ping, payload} = recv_frame(channel)
     send_frame(channel, {:pong, payload})
   end
+
+  defp pinged_for(channel, left) when left > 0 do
+    {frame, waited} = timed(fn -> recv_frame(channel, 400) end)
+    assert {:ping, "keepalive"} = frame
+    pinged_for(channel, left - waited)
+  end
+
+  defp pinged_for(_, _), do: :ok
 
   defp answer_until_closed(channel) do
     case recv_frame(channel) do

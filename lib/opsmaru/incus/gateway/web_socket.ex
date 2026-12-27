@@ -208,6 +208,8 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
       Enum.flat_map_reduce(frames, state, &mark/2)
     end
 
+    # Also while input is paused: the answer then has to wait, but the caller may
+    # itself need a frame in time, and incusd keeps pinging a stalled upload too.
     def websocket_info({:gateway_ws_ping, relay}, %{relay: relay} = state) do
       schedule_ping(state)
       ping(state)
@@ -252,7 +254,8 @@ if Code.ensure_loaded?(Plug.Conn) and Code.ensure_loaded?(:cowboy_websocket) do
     defp pause(%{answers: true}), do: [{:active, false}, answer_within(:infinity)]
     defp pause(_), do: [{:active, false}]
 
-    # No pings were added to the output while input was paused.
+    # `mark/2` added no pings to the output while input was paused; only those of
+    # the interval went on.
     defp resume(state) do
       {pings, state} = if state.unpinged >= @ping_bytes, do: ping(state), else: {[], state}
       {[{:active, true} | answer_timer(state)] ++ pings, state}

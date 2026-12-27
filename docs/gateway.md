@@ -537,9 +537,10 @@ operation URL and authoritative operation metadata after interruption.
 The gateway pings every WebSocket caller each `ping_interval`, starting one
 interval after the upgrade, with the payload `keepalive` that incusd uses. The
 official client needs this: since 7.5 its events connection fails after 30 s
-without a frame or a ping. The pings of Incus are not forwarded, because Incus
-does not ping consoles and because the relay stops reading from Incus while a
-slow caller drains its output.
+without a frame or a ping. The pings go on while the gateway has paused reading
+from the caller. The pings of Incus are not forwarded, because Incus does not
+ping consoles and because the relay stops reading from Incus while a slow
+caller drains its output.
 
 A caller from which no byte arrives for `ping_timeout` is closed with code 1000
 up to a tenth of `ping_timeout` later. Its backend connection and admission
