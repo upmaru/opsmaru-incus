@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.2.13 — 2026-12-27
+
+A host can have an instance creation approved and then submit exactly what was
+approved. The gateway now pings its WebSocket clients and closes those that
+stop answering.
+
+```elixir
+{:opsmaru_incus, "~> 0.2.13"}
+```
+
+**For hosts that mount the gateway:** every WebSocket client now receives ping
+frames, on by default. A client has to keep reading each of its connections and
+answer a ping with the payload it carried, which most WebSocket libraries do by
+themselves. The payload is `keepalive`, or `keepalive-<n>` after a message above
+256 KiB. A host test that expects a quiet stream to carry no frame has to
+change.
 
 ### Added
 
@@ -9,8 +24,9 @@
   anything, and later submits exactly that plan. A moved image alias or an
   edited profile no longer changes what was approved. The optional host callback
   `image_source/2` lets a host plan from image remotes. `incus_instance_create`
-  and the operation documents are unchanged. See "Planned instance creation" in
-  `docs/incus-operations.md`.
+  and the operation documents are unchanged. Tested against a scripted Incus and
+  the pinned Go request types, not yet against a real Incus. See "Planned
+  instance creation" in `docs/incus-operations.md`.
 
 ### Fixed
 
