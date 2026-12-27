@@ -12,7 +12,7 @@ defmodule Opsmaru.Incus.Operations.Host do
   the call before any backend request. Calls run in the caller's process.
   """
   alias Opsmaru.Incus
-  alias Opsmaru.Incus.{Connection, Context}
+  alias Opsmaru.Incus.{Connection, Context, SimpleStreams}
 
   @type caller :: term()
   @type operation :: String.t()
@@ -37,11 +37,20 @@ defmodule Opsmaru.Incus.Operations.Host do
               {:ok, %{required(String.t()) => String.t()}} | {:error, term()}
 
   @doc """
+  A client for the image server that `image_remote/2` names: a refreshed
+  `Opsmaru.Incus.SimpleStreams` client or a discovered `Opsmaru.Incus` client.
+  Only `Opsmaru.Incus.Operations.InstancePlan.prepare/2` calls it, to read
+  aliases and images. Without this callback only local images can be planned.
+  """
+  @callback image_source(caller(), name :: String.t()) ::
+              {:ok, %SimpleStreams{} | Incus.t()} | {:error, term()}
+
+  @doc """
   Allow restricted create/update input: each item is `{:config, key}` or
   `{:device, name}`. Without this callback restricted input is denied.
   """
   @callback allow_restricted?(caller(), operation(), items :: [{:config | :device, String.t()}]) ::
               boolean()
 
-  @optional_callbacks image_remote: 2, allow_restricted?: 3
+  @optional_callbacks image_remote: 2, image_source: 2, allow_restricted?: 3
 end

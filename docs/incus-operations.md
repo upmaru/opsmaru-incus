@@ -145,6 +145,12 @@ defmodule MyHost.IncusOperations do
 
   def image_remote(_caller, _name), do: {:error, :unknown_remote}
 
+  # Optional: a client that resolves the images of such a server, needed only to
+  # plan an instance from it.
+  @impl true
+  def image_source(_caller, "images"), do: {:ok, MyHost.refreshed_image_client()}
+  def image_source(_caller, _name), do: {:error, :unknown_remote}
+
   # Optional: allow restricted config keys or devices.
   @impl true
   def allow_restricted?(_caller, _operation, _items), do: false
@@ -169,6 +175,60 @@ Restricted create/update input, denied unless `allow_restricted?/3` returns
 `security.idmap.*`, `security.syscalls.*` and `linux.kernel_modules`; any
 device except a `disk` with a `pool` and no host-path `source`, or a `nic`
 with a `network` and no `nictype` or `parent`.
+
+## Planned instance creation
+
+Incus resolves an image alias and the profiles when it creates an instance. If
+someone approves a create first, a moved alias or an edited profile changes what
+they approved. A host that needs an exact approval uses
+`Opsmaru.Incus.Operations.InstancePlan` instead of `run/3`:
+
+```elixir
+alias Opsmaru.Incus.Operations.InstancePlan
+
+options = [host: MyHost.IncusOperations, caller: verified_caller, scopes: verified_scopes]
+
+# Reads only. Takes the input of incus_instance_create.
+{:ok, %{"plan" => plan, "digest" => digest, "effects" => effects}} =
+  InstancePlan.prepare(input, options)
+
+# The host evaluates the effects, gets its approval and stores plan and digest.
+
+{:ok, result} = InstancePlan.submit(plan, digest, options ++ [wait_seconds: 30])
+```
+
+The plan holds the project, name, type, full image fingerprint, the profiles in
+order with their config and devices, the instance's own config and devices, and
+the start flag. `submit/3` refuses a plan whose digest is not the admitted one.
+It sends one create request with the fingerprint, the expanded config and
+devices, and `"profiles": []`. Incus reads that empty list as no profiles; a
+missing list would add the default profile. The result is the same as that of
+`incus_instance_create`.
+
+The effects are the values a policy evaluates: project, image, type, profile
+names, networks, config keys, devices with their host paths, and the `cpu` and
+`memory_bytes` limits. `prepare/2` marks restricted settings, also those that
+come from a profile. `submit/3` asks `allow_restricted?/3` for all of them and
+passes the expanded create to `authorize/3`. A limit is `nil` when it is
+missing, a percentage or soft.
+
+What a host has to know:
+
+- **The instance has no profiles.** Later edits to a profile do not reach it.
+- **A plan contains the profiles.** Their config can hold secrets, such as
+  cloud-init data. Show a plan only to someone who may read them. The effects
+  hold names, host paths and amounts, but no config values.
+- **Submitting twice is up to the host.** A create that may have been accepted
+  returns `uncertain` and is not resent, but the library keeps no record of
+  submitted plans.
+- **OCI images are refused**, because Incus adds config from the image after the
+  request.
+- **Image properties are not in the plan.** Incus copies them to `image.*` keys,
+  and those of a local image can be edited without a new fingerprint.
+- **Networks, storage pools and volumes are named, not frozen.** The plan does
+  not notice when one of them changes, and it does not choose a cluster member.
+- **The expanded create has the bounds of direct input.** A profile with a value
+  above 16 KiB cannot be planned.
 
 ## Results
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **Exact plans for instance creation.** `Opsmaru.Incus.Operations.InstancePlan`
+  resolves an `incus_instance_create` to a plan with a digest, without changing
+  anything, and later submits exactly that plan. A moved image alias or an
+  edited profile no longer changes what was approved. The optional host callback
+  `image_source/2` lets a host plan from image remotes. `incus_instance_create`
+  and the operation documents are unchanged. See "Planned instance creation" in
+  `docs/incus-operations.md`.
+
 ### Fixed
 
 - **The gateway pings its WebSocket clients** (#113). It answered the pings of
