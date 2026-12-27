@@ -166,6 +166,7 @@ defmodule Opsmaru.TestSupport.OperationsHost do
     * `:binding` - `{connection, context}`, a client, or a function;
     * `:authorize` - `fn operation, input -> :ok | {:error, term} end`;
     * `:remotes` - image remote name => source map;
+    * `:sources` - image remote name => client that resolves its images;
     * `:allow_restricted` - boolean.
 
   Every callback reports to `:test_pid` so tests can assert call order.
@@ -194,6 +195,16 @@ defmodule Opsmaru.TestSupport.OperationsHost do
     notify(caller, {:image_remote, name})
 
     case Map.fetch(Map.get(caller, :remotes, %{}), name) do
+      {:ok, source} -> {:ok, source}
+      :error -> {:error, :unknown_remote}
+    end
+  end
+
+  @impl true
+  def image_source(caller, name) do
+    notify(caller, {:image_source, name})
+
+    case Map.fetch(Map.get(caller, :sources, %{}), name) do
       {:ok, source} -> {:ok, source}
       :error -> {:error, :unknown_remote}
     end

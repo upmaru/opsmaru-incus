@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.2.13 — 2026-12-27
+
+A host can have an instance creation approved and then submit exactly what was
+approved. The gateway now pings its WebSocket clients and closes those that
+stop answering.
+
+```elixir
+{:opsmaru_incus, "~> 0.2.13"}
+```
+
+**For hosts that mount the gateway:** every WebSocket client now receives ping
+frames, on by default. A client has to keep reading each of its connections and
+answer a ping with the payload it carried, which most WebSocket libraries do by
+themselves. The payload is `keepalive`, or `keepalive-<n>` after a message above
+256 KiB. A host test that expects a quiet stream to carry no frame has to
+change.
+
+### Added
+
+- **Exact plans for instance creation.** `Opsmaru.Incus.Operations.InstancePlan`
+  resolves an `incus_instance_create` to a plan with a digest, without changing
+  anything, and later submits exactly that plan. A moved image alias or an
+  edited profile no longer changes what was approved. The optional host callback
+  `image_source/2` lets a host plan from image remotes. `incus_instance_create`
+  and the operation documents are unchanged. Tested against a scripted Incus and
+  the pinned Go request types, not yet against a real Incus. See "Planned
+  instance creation" in `docs/incus-operations.md`.
+
+### Fixed
+
+- **The gateway pings its WebSocket clients** (#113). It answered the pings of
+  Incus itself and sent none, so official clients from 7.5 dropped a quiet
+  event stream after 30 seconds. Every client now gets a ping each
+  `ping_interval` (default 8 s, at most 10 s). WebSocket clients of the gateway
+  must accept ping frames, as they must from Incus.
+- **A client that vanished no longer holds its slot until `max_lifetime`.** The
+  pings of Incus kept such an exec or events exchange alive. A client that
+  stops answering is now closed after `ping_timeout` (default: the larger of
+  120 s and `idle_timeout`) and reports `:idle`. A slow client that is still
+  reading is not affected: one message above 256 KiB gives it `ping_timeout`
+  for each 256 KiB. A client that is alive but reads nothing for that long,
+  such as a shell held with Ctrl-S, is closed too.
+- **A quiet console outlives `idle_timeout`** while its client answers pings.
+  Incus does not ping consoles. The official `incus console` still ends at
+  `idle_timeout`, because it never reads its control channel. See "Keepalive"
+  in `docs/gateway.md`.
+
+### Changed
+
+- Upgraded the dev/test-only `tama_dex` dependency to `~> 0.3.0`. Its 0.3
+  release renamed every `Tama.Dex` module to `TamaDEX` without compatibility
+  aliases, so the test adapter, the cassette verification script and the
+  client-only consumer check now use the new namespace. The
+  `tama-operations/1` documents, the `mix tama.dex.cassette` command, the
+  cassettes and the indexes are unchanged, and the package still never
+  fetches tama_dex at runtime.
+
 ## 0.2.12 — 2026-12-09
 
 ### Added

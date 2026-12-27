@@ -30,7 +30,7 @@ defmodule ClientOnlyConsumer.Test do
   end
 
   test "both operation documents build from the package without tama_dex or the upstream YAML" do
-    refute Code.ensure_loaded?(Tama.Dex)
+    refute Code.ensure_loaded?(TamaDEX)
     refute File.exists?(Application.app_dir(:opsmaru_incus, "priv/incus/rest-api.yaml"))
     version = to_string(Application.spec(:opsmaru_incus, :vsn))
 

@@ -5,7 +5,6 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
   use ExUnit.Case, async: true
   alias Opsmaru.Incus.Operations.{Composite, Native}
   alias Opsmaru.TestSupport.{OperationsFixture, OperationsHost, ProfileChecks}
-  alias Tama.Dex
 
   import OperationsFixture, only: [sync: 1, sync: 2, native_error: 2, accepted: 1]
 
@@ -16,10 +15,10 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
   # A host adapter, as Macus registers one per source: it adds the host
   # module and the verified caller, and wraps the error map as `default`.
   defmodule Executor do
-    @behaviour Tama.Dex.Executor
+    @behaviour TamaDEX.Executor
 
     @impl true
-    def execute(%Tama.Dex.Call{} = call, input) do
+    def execute(%TamaDEX.Call{} = call, input) do
       run = Keyword.fetch!(call.opts, :run)
 
       case run.(call.operation_id, input,
@@ -39,38 +38,38 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
   }
 
   setup do
-    index = start_supervised!({Dex.Index, path: :memory})
+    index = start_supervised!({TamaDEX.Index, path: :memory})
     %{index: index}
   end
 
   defp load!(index) do
     for document <- [Composite.openapi(), Native.openapi()] do
-      assert {:ok, loaded} = Dex.load(index, document, cassette: @cassette)
+      assert {:ok, loaded} = TamaDEX.load(index, document, cassette: @cassette)
       loaded
     end
   end
 
   defp ids(index, query, opts) do
     {:ok, %{results: results}} =
-      Dex.search(index, query, Keyword.merge([limit: 20, include_schemas: false], opts))
+      TamaDEX.search(index, query, Keyword.merge([limit: 20, include_schemas: false], opts))
 
     Enum.map(results, & &1.operation_id)
   end
 
-  test "both documents pass Tama.Dex.Profile.validate/1" do
+  test "both documents pass TamaDEX.Profile.validate/1" do
     for {document, source, count} <- [
           {Composite.openapi(), "opsmaru_incus", 32},
           {Native.openapi(), "opsmaru_incus_native", 274}
         ] do
-      assert {:ok, %Dex.Document{} = validated} = Dex.Profile.validate(document)
+      assert {:ok, %TamaDEX.Document{} = validated} = TamaDEX.Profile.validate(document)
       assert validated.source == source
       assert validated.profile == "tama-operations/1"
       assert validated.version == Mix.Project.config()[:version]
       assert length(validated.operations) == count
 
       # The same holds for the document as a host reads it from JSON.
-      assert {:ok, %Dex.Document{digest: digest}} =
-               document |> Jason.encode!() |> Jason.decode!() |> Dex.Profile.validate()
+      assert {:ok, %TamaDEX.Document{digest: digest}} =
+               document |> Jason.encode!() |> Jason.decode!() |> TamaDEX.Profile.validate()
 
       assert digest == validated.digest
     end
@@ -81,7 +80,9 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
     path = "/operations/incus_image_delete"
 
     for broken <- [
-          Map.put(document, "x-tama-profile", "tama-operations/2"),
+          # tama-dex 0.3 accepts the opt-in tama-operations/2, so corrupt to a
+          # profile neither side supports.
+          Map.put(document, "x-tama-profile", "tama-operations/3"),
           Map.put(document, "x-tama-unknown", true),
           put_in(document, ["paths", path, "post", "x-tama-scopes"], []),
           put_in(document, ["paths", path, "post", "x-tama-identity"], ["missing"]),
@@ -90,7 +91,7 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
             "description" => "x"
           })
         ] do
-      assert {:error, [issue | _]} = Dex.Profile.validate(broken)
+      assert {:error, [issue | _]} = TamaDEX.Profile.validate(broken)
       assert is_binary(issue.pointer) and is_atom(issue.code)
       assert ProfileChecks.issues(broken) != []
     end
@@ -111,7 +112,7 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
     assert [%{changed: false}, %{changed: false}] = load!(index)
 
     assert [%{cassette: @cassette, kind: :local, status: :ready, sources: sources}] =
-             Dex.cassettes(index)
+             TamaDEX.cassettes(index)
 
     assert Enum.map(sources, &{&1.source, &1.operations}) ==
              [{"opsmaru_incus", 32}, {"opsmaru_incus_native", 274}]
@@ -140,7 +141,7 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
            )
 
     {:ok, %{results: [result | _]}} =
-      Dex.search(index, "incus_native_delete_instance", scopes: @all)
+      TamaDEX.search(index, "incus_native_delete_instance", scopes: @all)
 
     assert result.cassette == @cassette
     assert result.source == "opsmaru_incus_native"
@@ -160,10 +161,10 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
     assert ids(index, nil, scopes: composite) != []
 
     assert {:error, :not_found} =
-             Dex.describe(index, @cassette, "incus_native_delete_instance", scopes: composite)
+             TamaDEX.describe(index, @cassette, "incus_native_delete_instance", scopes: composite)
 
     assert {:ok, described} =
-             Dex.describe(index, @cassette, "incus_native_delete_instance",
+             TamaDEX.describe(index, @cassette, "incus_native_delete_instance",
                scopes: Native.scopes()
              )
 
@@ -172,13 +173,13 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
     assert described.extensions["x-opsmaru-native"]["method"] == "DeleteInstance"
 
     assert {:ok, described} =
-             Dex.describe(index, @cassette, "incus_instance_delete", scopes: composite)
+             TamaDEX.describe(index, @cassette, "incus_instance_delete", scopes: composite)
 
     assert described.identity == ["operation_id", "status"]
     assert described.extensions["x-opsmaru-requires"] == ["DeleteInstance", "GetOperationWait"]
 
-    assert {:error, %Dex.Error{dispatched: false}} =
-             Dex.execute(
+    assert {:error, %TamaDEX.Error{dispatched: false}} =
+             TamaDEX.execute(
                index,
                @cassette,
                "incus_native_delete_instance",
@@ -188,7 +189,7 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
              )
 
     for unavailable <- ~w(incus_native_exec_instance incus_instance_copy) do
-      assert {:error, :not_found} = Dex.describe(index, @cassette, unavailable, scopes: @all)
+      assert {:error, :not_found} = TamaDEX.describe(index, @cassette, unavailable, scopes: @all)
     end
   end
 
@@ -228,7 +229,7 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
     end
 
     defp execute(index, operation, input, caller, scopes \\ @all) do
-      Dex.execute(index, @cassette, operation, input,
+      TamaDEX.execute(index, @cassette, operation, input,
         scopes: scopes,
         executors: @executors,
         context: caller
@@ -298,7 +299,8 @@ defmodule Opsmaru.Incus.OperationsTamaDexTest do
             {"incus_native_delete_instance", %{"name" => "web"}},
             {"incus_native_get_instance", %{"name" => "web", "socket" => "/x"}}
           ] do
-        assert {:error, %Dex.Error{dispatched: false}} = execute(index, operation, input, caller)
+        assert {:error, %TamaDEX.Error{dispatched: false}} =
+                 execute(index, operation, input, caller)
       end
 
       assert OperationsFixture.backend_requests(fixture) == []

@@ -251,6 +251,9 @@ defmodule Opsmaru.TestSupport.WebSocketFixture do
   def frame(opcode, bytes) when byte_size(bytes) <= 65_535,
     do: <<1::1, 0::3, opcode::4, 0::1, 126::7, byte_size(bytes)::16, bytes::binary>>
 
+  def frame(opcode, bytes),
+    do: <<1::1, 0::3, opcode::4, 0::1, 127::7, byte_size(bytes)::64, bytes::binary>>
+
   # Masked client frames with 7-bit or 16-bit payload lengths.
   defp recv_header(t, socket) do
     case t.recv(socket, 2, 5_000) do
