@@ -3,7 +3,7 @@
 ## 1. Gateway keepalive
 
 - [x] 1.1 Add the validated gateway options `ping_interval` (10..10000 ms, default 8000) and `ping_timeout` (default the larger of 120000 ms and `idle_timeout`, at least twice the interval).
-- [x] 1.2 Ping the caller from the Cowboy frontend at the interval and between messages at least every 256 KiB of output, except while input is paused.
+- [x] 1.2 Ping the caller from the Cowboy frontend at the interval, also while input is paused, and between messages at least every 256 KiB of output, except while input is paused.
 - [x] 1.3 Close a caller from which no byte arrives for `ping_timeout` once it has answered or the backend has pinged; suspend the timer while input is paused.
 - [x] 1.4 Count caller answers as `idle_timeout` activity only on channels the backend has not pinged.
 - [x] 1.5 Give the caller `ping_timeout` per 256 KiB of a larger message until it answers the ping behind it.
