@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.2.14 — 2026-12-29
 
 Security release for hosts that reach Incus over HTTPS. It requires a fixed
