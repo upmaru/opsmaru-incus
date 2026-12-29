@@ -10,6 +10,10 @@ defmodule Opsmaru.Incus.Connection do
   authorized call; paths are never included in diagnostics or Inspect output.
   Connections are privileged host configuration, not agent-selected URLs.
 
+  The files are read for every new HTTPS connection, so replaced files apply to
+  the next one. A connection that is already open keeps the identity and trust
+  it was opened with.
+
   Set `:websocket_backpressure` to `true` for readers that may pause.
   The channel waits for buffered frames to drain before reading from the
   socket again. Queue, message and stream limits still apply.
@@ -97,20 +101,16 @@ defmodule Opsmaru.Incus.Connection do
   def member(connection, member), do: %{connection | member: selection!(member)}
 
   @doc false
-  def tls_options(%__MODULE__{tls: tls} = connection) do
-    credentials = [
-      certfile: String.to_charlist(tls[:certfile]),
-      keyfile: String.to_charlist(tls[:keyfile])
-    ]
-
-    cas = if tls[:cacertfile], do: ca_certificates(tls[:cacertfile]), else: []
-    tls_options(connection, credentials, cas)
-  end
-
-  @doc false
   def tls_options(%__MODULE__{tls: tls, address: uri}, credentials, cas) do
+    # A resumed TLS 1.2 session skips the server's certificate, and OTP does not
+    # look at the CA or fingerprint when it picks one. Verify every connection.
     options =
-      [verify: :verify_peer, versions: [:"tlsv1.3", :"tlsv1.2"], cacerts: cas] ++ credentials
+      [
+        verify: :verify_peer,
+        versions: [:"tlsv1.3", :"tlsv1.2"],
+        reuse_sessions: false,
+        cacerts: cas
+      ] ++ credentials
 
     if tls[:fingerprint] do
       Keyword.put(

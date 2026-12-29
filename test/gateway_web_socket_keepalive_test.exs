@@ -98,31 +98,53 @@ defmodule Opsmaru.Incus.GatewayWebSocketKeepaliveTest do
     close(channel)
   end
 
-  test "one large message gives a slow client time in proportion to its size", context do
-    fixture = backend_ws(context, pings: 50, wire: "")
-    mount_ws(context, fixture, ping_interval: 400, ping_timeout: 800, idle_timeout: 20_000)
+  # A client that has read a message and not answered yet looks the same to the
+  # gateway as one still reading it. This one never answers, so the only bound
+  # is a lower one, which a slow machine cannot break.
+  test "one large message gives a client time in proportion to its size", context do
+    fixture = backend_ws(context, [])
+    mount_ws(context, fixture, ping_interval: 100, ping_timeout: 400, idle_timeout: 20_000)
     channel = open(context)
-    socket = Mint.HTTP.get_socket(channel.conn)
-    :ok = :inet.setopts(socket, recbuf: 8_388_608, buffer: 16_384)
+    port = Mint.HTTP.get_socket(channel.conn)
     assert_receive {:backend_socket, transport, backend}, 1_000
 
-    writer =
-      Task.async(fn ->
+    {_, waited} =
+      timed(fn ->
         :ok = transport.send(backend, WebSocketFixture.frame(2, :binary.copy(<<7>>, 1_048_576)))
-        :ok = transport.send(backend, WebSocketFixture.frame(2, "end"))
+        # Only a ping from Incus starts the limit, here with the message under way.
+        assert {:ok, _} = :gen_tcp.recv(port, 0, 20_000)
+        :ok = transport.send(backend, WebSocketFixture.frame(9, "from-incus"))
+        read_until_closed(port)
       end)
 
-    # No ping fits inside the message, and reading it takes twice the limit.
-    {received, elapsed} = timed(fn -> read_slowly(channel, 1_048_579, 25) end)
-    assert received == 1_048_579
-    assert elapsed > 1_500
-    assert Admission.count(context.admission) == 1
-    refute_received {:stopped, _}
-    Task.await(writer)
+    assert_receive {:stopped, :idle}, 20_000
+    # 1 MiB is four times 256 KiB.
+    assert waited >= 4 * 400
+    close(channel)
+  end
 
-    # The client answered behind the message, so the ordinary limit is back.
-    {_, waited} = timed(fn -> assert_receive {:stopped, :idle}, 5_000 end)
-    assert waited in 400..2_000
+  test "an answer behind a large message brings the ordinary limit back", context do
+    fixture = backend_ws(context, [])
+    # The limits are read from the connection, not waited for.
+    mount_ws(context, fixture, ping_interval: 10_000, ping_timeout: 60_000, idle_timeout: 60_000)
+    channel = open(context)
+    assert_receive {:backend_socket, transport, backend}, 1_000
+    :ok = transport.send(backend, WebSocketFixture.frame(9, "from-incus"))
+    eventually(fn -> caller_limit(context) == 60_000 end)
+
+    :ok = transport.send(backend, WebSocketFixture.frame(2, :binary.copy(<<7>>, 1_048_576)))
+    assert {:binary, <<_::binary-size(1_048_576)>>} = recv_frame(channel, 20_000)
+    assert {:ping, "keepalive-1" = payload} = recv_frame(channel, 20_000)
+    assert caller_limit(context) == 4 * 60_000
+
+    # An answer to an earlier ping does not show that the message was read.
+    send_frame(channel, {:pong, "keepalive"})
+    send_frame(channel, {:ping, "still here"})
+    assert {:pong, "still here"} = recv_frame(channel, 20_000)
+    assert caller_limit(context) == 4 * 60_000
+
+    send_frame(channel, {:pong, payload})
+    eventually(fn -> caller_limit(context) == 60_000 end)
     close(channel)
   end
 
@@ -287,6 +309,20 @@ defmodule Opsmaru.Incus.GatewayWebSocketKeepaliveTest do
     after
       0 -> :ok
     end
+  end
+
+  defp read_until_closed(port) do
+    case :gen_tcp.recv(port, 0, 20_000) do
+      {:ok, _} -> read_until_closed(port)
+      {:error, reason} -> assert reason == :closed
+    end
+  end
+
+  # The time Cowboy currently gives the caller to send its next byte.
+  defp caller_limit(context) do
+    {connection, _, _} = :sys.get_state(:sys.get_state(relay(context)).owner)
+    options = connection |> Tuple.to_list() |> Enum.find(&match?(%{idle_timeout: _}, &1))
+    options.idle_timeout
   end
 
   defp relay(context), do: :sys.get_state(context.admission).slots |> Map.values() |> List.first()
