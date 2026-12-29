@@ -395,12 +395,22 @@ defmodule Opsmaru.Incus.ConnectionPoolTest do
     ca_bundle = Path.join(root, "client-ca.pem")
     File.write!(ca_bundle, Enum.map([identity.cafile | extra_cas], &File.read!/1))
 
+    # The server keeps its own files. OTP rereads a listener's changed files when
+    # its two-minute PEM cache check runs, so a test that rotates the client's
+    # files must not be able to change the server's certificate as well.
+    [server_cert, server_key] =
+      for {file, name} <- [{identity.certfile, "server.crt"}, {identity.keyfile, "server.key"}] do
+        path = Path.join(root, name)
+        File.cp!(file, path)
+        path
+      end
+
     fixture =
       start_supervised!(
         {HTTPFixture,
          transport: :ssl,
-         certfile: identity.certfile,
-         keyfile: identity.keyfile,
+         certfile: server_cert,
+         keyfile: server_key,
          peer_options: [verify: :verify_peer, fail_if_no_peer_cert: true, cacertfile: ca_bundle],
          keep_alive: true,
          handler: fn request -> response(parent, request) end}
