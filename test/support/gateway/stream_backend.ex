@@ -241,7 +241,8 @@ defmodule Opsmaru.TestSupport.RawHTTP do
   @moduledoc """
   Minimal raw HTTP/1.1 client for gateway fixtures. It reads until the server
   closes and reports whether a chunked or sized body was complete, so a
-  truncated response is never mistaken for a finished one.
+  truncated response is never mistaken for a finished one. A connection closed
+  without a single byte is `:closed`.
   """
   alias Opsmaru.Incus.Connection
 
@@ -299,15 +300,20 @@ defmodule Opsmaru.TestSupport.RawHTTP do
   end
 
   def read({transport, socket}, method \\ "GET", timeout \\ 10_000) do
-    bytes = read_all(transport, socket, "", timeout)
+    result = read_all(transport, socket, "", timeout)
     transport.close(socket)
-    parse(bytes, method)
+
+    case result do
+      {"", :timeout} -> raise "no response within #{timeout} ms"
+      {"", _} -> :closed
+      {bytes, _} -> parse(bytes, method)
+    end
   end
 
   defp read_all(transport, socket, acc, timeout) do
     case transport.recv(socket, 0, timeout) do
       {:ok, data} -> read_all(transport, socket, acc <> data, timeout)
-      {:error, _} -> acc
+      {:error, reason} -> {acc, reason}
     end
   end
 

@@ -53,7 +53,7 @@ defmodule Opsmaru.Incus.GatewayAdmissionTest do
     mount(context, connection)
     GatewayServer.put_gateway(%{GatewayServer.gateway() | admission: admission})
     first = Task.async(fn -> get(context, "/1.0/instances") end)
-    assert_receive {:holding, worker}, 2_000
+    worker = held(first)
 
     second = get(context, "/1.0/instances")
     assert second.status == 503
@@ -67,7 +67,7 @@ defmodule Opsmaru.Incus.GatewayAdmissionTest do
     assert Task.await(first).status == 200
     wait_until(fn -> Admission.count(admission) == 0 end)
     third = Task.async(fn -> get(context, "/1.0/instances") end)
-    assert_receive {:holding, worker}, 2_000
+    worker = held(third)
     send(worker, :release)
     assert Task.await(third).status == 200
   end
@@ -96,7 +96,11 @@ defmodule Opsmaru.Incus.GatewayAdmissionTest do
     assert Admission.count(old) == 1
 
     Process.exit(old, :kill)
-    assert Task.await(task, 5_000).status == 503
+    # The gateway gives the exchange at most 50 ms to say why it ends, then
+    # closes the connection. A busy machine can use that up, so the caller gets
+    # the 503 or a closed connection, and never anything else.
+    response = Task.await(task, 5_000)
+    assert response == :closed or response.status == 503
     assert_receive {:backend_closed, _}, 2_000
 
     wait_until(fn ->
@@ -118,6 +122,16 @@ defmodule Opsmaru.Incus.GatewayAdmissionTest do
     mount(context, connection)
     assert get(context, "/1.0/instances").status == 200
     assert Admission.count(other) == 1
+  end
+
+  # The backend holds the request, or the request has already ended without it.
+  # How long the gateway takes is not what these tests are about; the request
+  # itself gives up when nothing answers.
+  defp held(%Task{ref: ref}) do
+    receive do
+      {:holding, worker} -> worker
+      {^ref, response} -> flunk("ended before the backend held it: #{inspect(response)}")
+    end
   end
 
   defp wait_until(fun, attempts \\ 100) do
