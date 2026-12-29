@@ -919,7 +919,7 @@ defmodule Opsmaru.Incus.InspectionContractTest do
       for pattern <- patterns, do: :erlang.trace_pattern(pattern, false, [:local])
     end)
 
-    :erlang.trace(caller, true, [:call, :procs, :set_on_spawn])
+    :erlang.trace(caller, true, [:call, :procs, :send, :set_on_spawn])
     send(caller, :start)
     assert_receive {:trace, ^caller, :spawn, worker, _}, 10_000
     assert_receive {:trace, ^worker, :spawn, guard, _}, 10_000
@@ -928,10 +928,16 @@ defmodule Opsmaru.Incus.InspectionContractTest do
       for pid <- [worker, guard], Process.alive?(pid), do: Process.exit(pid, :kill)
     end)
 
-    for pid <- [caller, worker, guard], do: :erlang.trace(pid, false, [:procs, :set_on_spawn])
     # Force the actual socket timeout to win; neither competing observer can end the worker.
+    # The caller only waits once it has told the worker to start; held any earlier,
+    # it would keep the worker from starting at all.
     assert :erlang.suspend_process(guard)
+    assert_receive {:trace, ^caller, :send, {_, :start}, ^worker}, 10_000
     assert :erlang.suspend_process(caller)
+
+    for pid <- [caller, worker, guard],
+        do: :erlang.trace(pid, false, [:procs, :send, :set_on_spawn])
+
     monitor = monitor!(worker)
     assert_receive {^tag, :entered}, 10_000
     assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}, 10_000

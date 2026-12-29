@@ -1620,15 +1620,17 @@ defmodule OpsmaruGatewayLiveScenarios do
   @doc false
   def command(executable, args, env, timeout) do
     port =
-      Port.open({:spawn_executable, executable}, [
+      Port.open({:spawn_executable, "/bin/sh"}, [
         :binary,
-        # Input to BEAM only: ordinary native commands receive immediate stdin
-        # EOF (snapshot create otherwise waits for YAML on the open pipe).
+        # Input to BEAM only. That alone hands the command this VM's own stdin,
+        # which may stay open for ever. The shell replaces it with an immediate
+        # EOF (snapshot create otherwise waits for YAML) and then becomes the
+        # command, which stays the direct child.
         :in,
         :exit_status,
         :use_stdio,
         :stderr_to_stdout,
-        args: args,
+        args: ["-c", ~S(exec "$0" "$@" </dev/null), executable | args],
         env: Enum.map(env, fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end)
       ])
 

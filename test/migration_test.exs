@@ -242,8 +242,15 @@ defmodule Opsmaru.Incus.MigrationTest do
     source =
       relay_fixture(root, "source-many",
         wire: WebSocketFixture.frame(2, bytes) <> WebSocketFixture.frame(1, "barrier"),
-        close_after: 250,
-        frame_handler: fn opcode, data -> send(parent, {:source_frame, opcode, data}) end
+        on_upgrade: fn transport, socket -> Process.put(:channel, {transport, socket}) end,
+        # The relay ends a channel pair as soon as either side closes, as Incus's
+        # own proxy does. So each channel closes only once the other direction
+        # has arrived, not after a time in which the relay may not have opened it.
+        frame_handler: fn opcode, data ->
+          send(parent, {:source_frame, opcode, data})
+          {transport, socket} = Process.get(:channel)
+          transport.send(socket, WebSocketFixture.frame(8, <<1000::16>>))
+        end
       )
 
     target =
@@ -256,10 +263,11 @@ defmodule Opsmaru.Incus.MigrationTest do
     migration = relay_handles(source, target, secrets, secrets)
     assert {:ok, ^migration} = Migration.relay(migration, timeout: 5_000)
 
+    # The relay has written every frame; the target may still be reading them.
     for _ <- 1..2 do
-      assert_receive {:target_frame, 2, ^bytes}
-      assert_receive {:target_frame, 1, "barrier"}
-      assert_receive {:source_frame, 2, "reverse"}
+      assert_receive {:target_frame, 2, ^bytes}, 5_000
+      assert_receive {:target_frame, 1, "barrier"}, 5_000
+      assert_receive {:source_frame, 2, "reverse"}, 5_000
     end
 
     for fixture <- [source, target] do
