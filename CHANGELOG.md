@@ -18,6 +18,26 @@
   here: it works only when the server sends its certificate alone, without the
   CA's.
 
+- **A replaced client certificate now applies to the next connection.** Only
+  pooled GET and HEAD requests did this before. Other requests, transfers, raw
+  channels, WebSockets and gateway relays could keep presenting the old
+  certificate for up to two minutes, or for longer when the new files had an
+  older modification time.
+
+- **A replaced CA file or a changed `fingerprint` now also applies to the next
+  connection to a TLS 1.2 server.** Before, such a server could still be accepted
+  under the old settings if it resumed an earlier TLS session. Incus uses TLS 1.3
+  by default and is not affected when it is reached directly.
+
+- **A client certificate file that is missing or incomplete is now an error.**
+  Before, the connection was opened without a client certificate.
+
+  **What a host may notice:** a certificate and key that do not match are refused
+  before a connection is opened. The certificate and key files may be at most
+  1 MiB each, as the CA file already was. Connections that are already open keep
+  the certificate and trust they were opened with. See "Changing certificates" in
+  `docs/incus-client.md`.
+
 ## 0.2.13 — 2026-12-27
 
 A host can have an instance creation approved and then submit exactly what was

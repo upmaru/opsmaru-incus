@@ -366,7 +366,16 @@ defmodule Opsmaru.Incus.Transport do
   end
 
   def open(%Connection{transport: :https} = connection, deadline) do
-    open_https(connection.address, Connection.tls_options(connection), deadline)
+    # Never hand :ssl the file paths. OTP caches those files for the whole VM, so
+    # a replaced certificate would stay in use, and it connects without a client
+    # certificate when it cannot read one.
+    case TLS.snapshot(connection) do
+      {:ok, _key, snapshot} ->
+        open_https(connection.address, TLS.options(connection, snapshot), deadline)
+
+      error ->
+        error
+    end
   rescue
     _ -> {:error, :connection}
   end
