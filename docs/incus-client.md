@@ -171,7 +171,8 @@ before generating a private-image token. A subsequent target failure retains
 the token operation response for reconciliation. Local images and native
 Incus HTTPS, OCI and SimpleStreams sources are covered.
 
-Mint 1.11.0/hpax 1.1.0 and MintWebSocket 1.0.5 are locked. HTTP requests have
+The package requires Mint 1.12.2 or newer; this repository locks Mint 1.12.2,
+hpax 1.1.1 and MintWebSocket 1.0.5. HTTP requests have
 connection/send/receive deadlines and header/body budgets. Transfers use bounded
 binary chunk enumerables and acknowledged sinks, covered by a total deadline.
 Stream actors monitor the owner, limit lifetime, message/frame/byte queues and

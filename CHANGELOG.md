@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **Mint 1.12.2 or newer is now required** (was `~> 1.11`). Mint before 1.12.0
+  can skip the hostname check when the trust store holds a server's own
+  certificate instead of a CA (CVE-2026-144982). This library's HTTPS client is
+  affected with such a `cacertfile`. Mint 1.12.2 also limits the
+  `content-length` a server can send (CVE-2026-155482). Unix socket connections
+  use no TLS and are not affected by the first problem.
+
+  **What a host may have to change:** a `cacertfile` that holds only a server
+  certificate issued by a CA is now refused, also for the right host. Use the
+  certificate of the CA that issued it, with a `fingerprint` to accept only that
+  server certificate. A `fingerprint` without a `cacertfile` is no replacement
+  here: it works only when the server sends its certificate alone, without the
+  CA's.
+
 ## 0.2.13 — 2026-12-27
 
 A host can have an instance creation approved and then submit exactly what was
