@@ -171,7 +171,8 @@ before generating a private-image token. A subsequent target failure retains
 the token operation response for reconciliation. Local images and native
 Incus HTTPS, OCI and SimpleStreams sources are covered.
 
-Mint 1.11.0/hpax 1.1.0 and MintWebSocket 1.0.5 are locked. HTTP requests have
+The package requires Mint 1.12.2 or newer; this repository locks Mint 1.12.2,
+hpax 1.1.1 and MintWebSocket 1.0.5. HTTP requests have
 connection/send/receive deadlines and header/body budgets. Transfers use bounded
 binary chunk enumerables and acknowledged sinks, covered by a total deadline.
 Stream actors monitor the owner, limit lifetime, message/frame/byte queues and
@@ -247,6 +248,32 @@ factories. A split export requires both rootfs sink and source, including an
 empty rootfs part. A missing, invalid or failed rootfs source returns
 `:missing_relay_adapter` before the target upload; it never substitutes a
 metadata-only image. Staging remains host-owned and is not deleted on failure.
+
+## Changing certificates
+
+A host can replace the client certificate, key and CA files at any time. Every
+new HTTPS connection reads them again, so the change applies to the next
+connection of every kind: buffered requests, transfers, raw channels, WebSockets
+and gateway relays. File modification times do not matter. A changed
+`fingerprint` applies to the calls made with the changed connection. TLS sessions
+are not resumed, so the server's certificate is checked for each connection.
+
+**Connections that are already open keep the identity and trust they were opened
+with.** This includes consoles, event streams, SFTP sessions, running transfers
+and gateway exchanges. If the old certificate or CA must stop being used at once,
+close them. Idle pooled sockets opened with the old files are not used again.
+
+Replace each file in one step: write the new file beside the old one, then rename
+it. Between replacing the certificate and replacing the key, the two do not match.
+Calls made in that moment fail before a connection is opened, with the same error
+as for a server that cannot be reached: `:connection` for requests and transfers,
+`:upgrade_failed` for raw channels, `:websocket_upgrade` for WebSockets. Nothing
+was sent, so the host can call again. The same happens when a file is missing or
+incomplete. The library itself never retries.
+
+The certificate file holds the client certificate first, then any intermediates.
+The key file holds exactly one private key, without a password. Each file may be
+at most 1 MiB, with at most 256 certificates.
 
 ## Optional HTTPS connection pool
 

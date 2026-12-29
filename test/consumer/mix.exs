@@ -21,7 +21,7 @@ defmodule FoundationConsumer.MixProject do
     [
       {:opsmaru_incus, path: package},
       {:phoenix, "1.8.15"},
-      {:mint, "1.11.0"},
+      {:mint, "1.12.2"},
       {:nimble_pool, "~> 1.1", runtime: false},
       {:plug_cowboy, "2.9.0"},
       {:cowboy, "2.19.0"},

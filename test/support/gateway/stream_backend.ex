@@ -46,7 +46,7 @@ defmodule Opsmaru.TestSupport.StreamBackend do
               active: false,
               certfile: String.to_charlist(identity.certfile),
               keyfile: String.to_charlist(identity.keyfile),
-              versions: [:"tlsv1.3"],
+              versions: Keyword.get(opts, :versions, [:"tlsv1.3"]),
               reuseaddr: true,
               verify: :verify_peer,
               fail_if_no_peer_cert: true,

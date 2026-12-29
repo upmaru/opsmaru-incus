@@ -1,7 +1,7 @@
 defmodule OpsmaruIncus.MixProject do
   use Mix.Project
 
-  @version "0.2.13"
+  @version "0.2.14"
   @source_url "https://github.com/upmaru/opsmaru-incus"
 
   def project do
@@ -75,7 +75,8 @@ defmodule OpsmaruIncus.MixProject do
   # exact versions in their own lockfiles.
   defp deps do
     [
-      {:mint, "~> 1.11"},
+      # 1.12.0 fixes the hostname check (CVE-2026-144982), 1.12.2 CVE-2026-155482.
+      {:mint, "~> 1.12 and >= 1.12.2"},
       {:nimble_pool, "~> 1.1", optional: true, runtime: false},
       {:mint_web_socket, "~> 1.0"},
       {:jason, "~> 1.4"},
