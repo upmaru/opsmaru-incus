@@ -1,22 +1,39 @@
 # Changelog
 
-## Unreleased
+## 0.2.14 — 2026-12-29
+
+Security release for hosts that reach Incus over HTTPS. It requires a fixed
+Mint, and a changed certificate, CA file or `fingerprint` now applies to the
+next connection of every kind. Unix socket connections use no TLS, so the
+certificate changes below do not affect them.
+
+```elixir
+{:opsmaru_incus, "~> 0.2.14"}
+```
+
+**What a host may have to change:**
+
+- **Mint:** a host that pins Mint below 1.12.2 has to raise that pin.
+- **`cacertfile`:** it should hold the certificate of the CA that issued the
+  server's certificate. To accept only one server certificate, add its
+  `fingerprint`. A file that holds only a server certificate issued by a CA is
+  now refused, also for the right host. A `fingerprint` without a `cacertfile`
+  is no replacement here: it works only when the server sends its certificate
+  alone, without the CA's. For a server with a self-signed certificate nothing
+  changes: use its `fingerprint` without a `cacertfile`.
+- **Client certificate and key:** a missing or incomplete file is now an error,
+  and so is a certificate and key that do not match. Replace each file in one
+  step, by renaming a finished file into place. Calls made between the two
+  replacements fail before a connection is opened, and the library does not
+  retry them.
 
 ### Security
 
 - **Mint 1.12.2 or newer is now required** (was `~> 1.11`). Mint before 1.12.0
   can skip the hostname check when the trust store holds a server's own
-  certificate instead of a CA (CVE-2026-144982). This library's HTTPS client is
+  certificate instead of a CA (CVE-2026-144982). This library's HTTPS client was
   affected with such a `cacertfile`. Mint 1.12.2 also limits the
-  `content-length` a server can send (CVE-2026-155482). Unix socket connections
-  use no TLS and are not affected by the first problem.
-
-  **What a host may have to change:** a `cacertfile` that holds only a server
-  certificate issued by a CA is now refused, also for the right host. Use the
-  certificate of the CA that issued it, with a `fingerprint` to accept only that
-  server certificate. A `fingerprint` without a `cacertfile` is no replacement
-  here: it works only when the server sends its certificate alone, without the
-  CA's.
+  `content-length` a server can send (CVE-2026-155482).
 
 - **A replaced client certificate now applies to the next connection.** Only
   pooled GET and HEAD requests did this before. Other requests, transfers, raw
@@ -32,11 +49,16 @@
 - **A client certificate file that is missing or incomplete is now an error.**
   Before, the connection was opened without a client certificate.
 
-  **What a host may notice:** a certificate and key that do not match are refused
-  before a connection is opened. The certificate and key files may be at most
-  1 MiB each, as the CA file already was. Connections that are already open keep
-  the certificate and trust they were opened with. See "Changing certificates" in
-  `docs/incus-client.md`.
+### Changed
+
+- The client certificate and key files may be at most 1 MiB each, with at most
+  256 certificates, as the CA file already was.
+- TLS sessions are no longer resumed, so each new connection to a TLS 1.2 server
+  does a full handshake.
+
+Connections that are already open keep the certificate and trust they were
+opened with. Close them if the old ones must stop being used at once. See
+"Changing certificates" in `docs/incus-client.md`.
 
 ## 0.2.13 — 2026-12-27
 
