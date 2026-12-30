@@ -9,7 +9,7 @@
 ## 2. Compatibility and documentation
 
 - [x] 2.1 Verify that the plan, its digest, the descriptors and the operation documents are unchanged.
-- [ ] 2.2 Document the amount, what is not in it, and the new key. Add the changelog entry. Run `mise run check`, `mise run check:reference` and `mise run check:consumer`.
+- [x] 2.2 Document the amount, what is not in it, and the new key. Add the changelog entry. Run `mise run check`, `mise run check:reference` and `mise run check:consumer`. All three passed on Ubuntu and macOS in [CI run 52733628595](https://github.com/upmaru/opsmaru-incus/actions/runs/52733628595), for `a19b352` merged into develop.
 
 ## 3. Real Incus (opt-in, separate approval)
 
