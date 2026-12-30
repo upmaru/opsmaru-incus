@@ -126,14 +126,37 @@ defmodule Opsmaru.Incus.Operations.InstancePlan do
     * `"config"`: each expanded `"key"` and whether it is `"restricted"`;
     * `"devices"`: each expanded device's `"name"`, `"type"`, `"host_path"`
       (or `nil`) and whether it is `"restricted"`;
-    * `"limits"`: `"cpu"` and `"memory_bytes"`. `nil` means no fixed limit:
-      it is missing, a share of the host's memory, or not enforced.
+    * `"limits"`: `"cpu"`, `"memory_bytes"` and `"disk_bytes"`. `nil` means
+      that no fixed amount is known: it is missing, a share of the host's
+      memory, or not enforced.
+
+  `"disk_bytes"` is the stated size of the root disk. For a virtual machine it
+  includes `size.state`, and is `nil` without it. A default of Incus or of the
+  storage pool is never filled in. Attached volumes, `tmpfs:` mounts and host
+  paths are not counted; `"devices"` lists them.
   """
   @spec effects(plan()) :: map()
   def effects(plan) do
     {config, devices} = expand(plan)
     Effects.derive(plan, config, devices)
   end
+
+  @doc """
+  The `"limits"` of `effects/1` for an instance that exists already.
+
+  Takes the instance as Incus answers it, for example one item of
+  `GET /1.0/instances?recursion=1`, and sends no request. The amounts come from
+  `"expanded_config"` and `"expanded_devices"`, so they include the profiles. All
+  of them are `nil` if the answer lacks either one. `"disk_bytes"` is also `nil`
+  while a changed size waits for the next start of the instance.
+  """
+  @spec limits(map()) :: %{String.t() => pos_integer() | nil}
+  def limits(
+        %{"expanded_config" => %{} = config, "expanded_devices" => %{} = devices} = instance
+      ),
+      do: Effects.limits(instance["type"], config, devices)
+
+  def limits(%{}), do: Effects.limits(nil, %{}, %{})
 
   defp descriptor do
     with :error <- Composite.fetch(@operation),

@@ -158,6 +158,9 @@ defmodule Opsmaru.TestSupport.InstancePlanBackend do
   defp answer("GET", ["operations", @uuid, "wait"], _state, _post),
     do: sync(operation(@uuid, 200))
 
+  defp answer("GET", ["instances"], state, _post),
+    do: sync(Map.get(state, :instances, []))
+
   defp answer("POST", ["instances"], _state, post), do: post.()
   defp answer(_, _, _, _), do: :next
 end

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Added
+
+- **The disk size of a planned instance.** The effects of an
+  `Opsmaru.Incus.Operations.InstancePlan` now report `disk_bytes` next to `cpu`
+  and `memory_bytes`. It is the size that the root disk states. Without one it is
+  `nil`, which means "not known", and never 0 or a default. Plans and their
+  digests do not change.
+
+  **What a host may have to change:** `effects["limits"]` has this key for every
+  plan. A host that accepts only the keys it knows has to add it first.
+
+- **`InstancePlan.limits/1`** gives the same three amounts for an instance that
+  exists already, from the instance as Incus answers it. See "Disk size" in
+  `docs/incus-operations.md` for what the amount does not cover, such as attached
+  volumes. Tested with fixtures and the pinned Go size parser, not yet against a
+  real Incus.
+
 ## 0.2.14 — 2026-12-29
 
 Security release for hosts that reach Incus over HTTPS. It requires a fixed
