@@ -33,7 +33,7 @@ An amount that is not stated SHALL be `nil`, which means "not known". The librar
 
 ### Requirement: Amounts of an existing instance
 
-The library SHALL return the same amounts as in the effects of a plan for an instance as Incus answers it, from its expanded config and devices, and without a request to the backend. An amount SHALL be `nil` if the answer lacks the expanded values. `disk_bytes` SHALL be `nil` while a changed size has not been applied.
+The library SHALL return the same amounts as in the effects of a plan for an instance as Incus answers it, from its expanded config and devices, and without a request to the backend. An amount SHALL be `nil` if the answer lacks the expanded values. `disk_bytes` SHALL be `nil` while a changed size of an existing instance has not been applied.
 
 #### Scenario: Instance made from a plan
 

@@ -154,7 +154,7 @@ defmodule Opsmaru.Incus.Operations.InstancePlan do
   def limits(
         %{"expanded_config" => %{} = config, "expanded_devices" => %{} = devices} = instance
       ),
-      do: Effects.limits(instance["type"], config, devices)
+      do: Effects.existing_limits(instance["type"], config, devices)
 
   def limits(%{}), do: Effects.limits(nil, %{}, %{})
 

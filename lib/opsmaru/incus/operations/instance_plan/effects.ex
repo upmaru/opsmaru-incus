@@ -57,8 +57,21 @@ defmodule Opsmaru.Incus.Operations.InstancePlan.Effects do
     do: %{
       "cpu" => cpu(config["limits.cpu"]),
       "memory_bytes" => memory(config),
-      "disk_bytes" => disk(type, config, devices)
+      "disk_bytes" => disk(type, devices)
     }
+
+  # Incus marks a changed size that waits for the next start with any value. A
+  # create applies its size at once, so this holds only for an instance that
+  # exists.
+  def existing_limits(type, config, devices) do
+    limits = limits(type, config, devices)
+
+    if Enum.any?(devices, fn {name, device} ->
+         root_disk?(device) and Map.has_key?(config, "volatile.#{name}.apply_quota")
+       end),
+       do: %{limits | "disk_bytes" => nil},
+       else: limits
+  end
 
   # A nic can also join a managed network by naming its bridge as `parent`.
   defp networks(devices) do
@@ -134,9 +147,8 @@ defmodule Opsmaru.Incus.Operations.InstancePlan.Effects do
 
   # Only the root disk is storage that Incus makes for the instance. A size on a
   # tmpfs limits memory, and a disk with a source uses what exists already.
-  defp disk(type, config, devices) do
-    with [{name, root}] <- Enum.filter(devices, fn {_, device} -> root_disk?(device) end),
-         false <- Map.has_key?(config, "volatile.#{name}.apply_quota"),
+  defp disk(type, devices) do
+    with [root] <- devices |> Map.values() |> Enum.filter(&root_disk?/1),
          size when is_integer(size) <- bytes(root["size"]),
          state when is_integer(state) <- state_bytes(type, root) do
       positive(size + state)

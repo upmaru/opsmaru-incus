@@ -717,6 +717,14 @@ defmodule Opsmaru.Incus.Operations.InstancePlanTest do
       assert prepare!(backend, larger)["effects"]["limits"]["disk_bytes"] == 4_294_967_296
     end
 
+    test "is known in a plan that sets the key for a waiting size" do
+      # A create applies the size at once. The key is restricted.
+      config = %{"volatile.root.apply_quota" => "true"}
+      effects = effects(%{"config" => config, "devices" => %{"root" => root("5GiB")}})
+      assert effects["limits"]["disk_bytes"] == 5_368_709_120
+      assert [%{"restricted" => true}] = effects["config"]
+    end
+
     # The digest of this plan as version 0.2.14 computed it.
     test "leaves the digest of a stored plan valid" do
       plan = Backend.plan(%{"devices" => %{"root" => root("5GiB")}})
@@ -794,7 +802,10 @@ defmodule Opsmaru.Incus.Operations.InstancePlanTest do
         })["disk_bytes"]
       end
 
-      assert instance.(%{"volatile.root.apply_quota" => "true"}) == nil
+      # Incus looks only at whether the key is there.
+      for value <- ["true", "false"],
+          do: assert(instance.(%{"volatile.root.apply_quota" => value}) == nil)
+
       assert instance.(%{"volatile.other.apply_quota" => "true"}) == 5_368_709_120
     end
 

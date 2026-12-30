@@ -41,7 +41,7 @@ Incus counts `limits.disk` of a project from the same two keys (`getInstanceLimi
    Each of them stays visible in the `devices` of the effects.
 5. **The pool does not matter for the amount.** A root disk in another pool counts the same. The effects name no pools, today as before.
 6. **`limits/1` takes the instance and not its name.** A host that adds up a project reads all instances with one request. A request for each instance would be slower and would see different moments. The function uses the expanded values that Incus answers, so sizes from profiles are included.
-7. **One function computes both.** A plan and the instance made from it give the same amounts, because both go through the same code.
+7. **One function computes both.** A plan and the instance made from it give the same amounts, because both go through the same code. Only a size that is not applied yet is looked at for an existing instance alone: a create applies its size at once, whatever the request says about it.
 
 ## What the amount does not say
 
