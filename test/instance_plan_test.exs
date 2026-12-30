@@ -516,7 +516,8 @@ defmodule Opsmaru.Incus.Operations.InstancePlanTest do
                  %{"name" => "eth0", "type" => "nic", "host_path" => nil, "restricted" => false},
                  %{"name" => "root", "type" => "disk", "host_path" => nil, "restricted" => false}
                ],
-               "limits" => %{"cpu" => 2, "memory_bytes" => 1_073_741_824}
+               # Profile "app" replaces the disk of "base", which had a size.
+               "limits" => %{"cpu" => 2, "memory_bytes" => 1_073_741_824, "disk_bytes" => nil}
              }
     end
 
@@ -594,7 +595,7 @@ defmodule Opsmaru.Incus.Operations.InstancePlanTest do
           ],
           do: assert(effects(%{"config" => %{"limits.cpu" => value}})["limits"]["cpu"] == count)
 
-      assert effects(%{})["limits"] == %{"cpu" => nil, "memory_bytes" => nil}
+      assert effects(%{})["limits"] == %{"cpu" => nil, "memory_bytes" => nil, "disk_bytes" => nil}
     end
 
     test "a soft memory limit is no limit" do
@@ -607,6 +608,231 @@ defmodule Opsmaru.Incus.Operations.InstancePlanTest do
       assert memory.(%{"limits.memory.enforce" => "soft"}) == nil
     end
   end
+
+  describe "disk_bytes" do
+    test "is the size of the root disk in each unit Incus reads" do
+      for {size, bytes} <- [
+            {"1", 1},
+            {"512B", 512},
+            {"512 bytes", 512},
+            {"5kB", 5_000},
+            {"5MB", 5_000_000},
+            {"5GB", 5_000_000_000},
+            {"5TB", 5_000_000_000_000},
+            {"5PB", 5_000_000_000_000_000},
+            {"5EB", 5_000_000_000_000_000_000},
+            {"5KiB", 5_120},
+            {"5MiB", 5_242_880},
+            {"5GiB", 5_368_709_120},
+            {"5TiB", 5_497_558_138_880},
+            {"5PiB", 5_629_499_534_213_120},
+            {"5EiB", 5_764_607_523_034_234_880}
+          ],
+          do: assert(disk(%{"root" => root(size)}) == bytes, size)
+    end
+
+    test "is not known without a size that Incus reads as an amount" do
+      assert disk(%{"root" => @root}) == nil
+
+      for size <- ["", "0", "0GiB", "8EiB", "50%", "5 GiB", "5gib", "1.5GiB", "-5GiB", "GiB"],
+          do: assert(disk(%{"root" => root(size)}) == nil, inspect(size))
+
+      # Incus does not take the size of a root disk from here.
+      assert disk(%{"root" => Map.put(@root, "initial.size", "5GiB")}) == nil
+    end
+
+    test "is not known without exactly one root disk" do
+      assert disk(%{}) == nil
+      assert disk(%{"root" => root("5GiB"), "other" => root("5GiB")}) == nil
+      assert disk(%{"root" => %{"type" => "nic", "path" => "/", "size" => "5GiB"}}) == nil
+      # Neither a disk elsewhere nor one with a source is the root disk.
+      assert disk(%{"data" => %{root("5GiB") | "path" => "/data"}}) == nil
+      assert disk(%{"root" => Map.put(root("5GiB"), "source", "data")}) == nil
+    end
+
+    test "counts the root disk only, whatever its name and pool" do
+      volume = %{"type" => "disk", "pool" => "default", "source" => "data", "path" => "/data"}
+
+      disks = %{
+        "system" => %{root("5GiB") | "pool" => "fast"},
+        "existing" => volume,
+        "elsewhere" => %{volume | "pool" => "slow", "path" => "/slow"},
+        "memory" => %{"type" => "disk", "source" => "tmpfs:", "path" => "/tmp", "size" => "1GiB"},
+        "host" => @host_disk
+      }
+
+      effects = effects(%{"devices" => disks})
+      assert effects["limits"]["disk_bytes"] == 5_368_709_120
+      # What is not counted can still be seen.
+      assert Enum.map(effects["devices"], & &1["name"]) == Enum.sort(Map.keys(disks))
+
+      # A volume that exists already does not stand in for a missing size.
+      assert disk(%{"root" => @root, "existing" => volume}) == nil
+    end
+
+    test "comes from the last profile or the request, whichever names the disk last" do
+      profile = fn devices -> %{"name" => "p", "config" => %{}, "devices" => devices} end
+      small = profile.(%{"root" => root("1GiB")})
+      large = profile.(%{"root" => root("2GiB")})
+
+      from = fn profiles, devices ->
+        effects(%{"profiles" => profiles, "devices" => devices})["limits"]["disk_bytes"]
+      end
+
+      assert from.([small], %{}) == 1_073_741_824
+      assert from.([small, large], %{}) == 2_147_483_648
+      assert from.([large, small], %{}) == 1_073_741_824
+      assert from.([small], %{"root" => root("3GiB")}) == 3_221_225_472
+      # A device replaces one of the same name whole, also its size.
+      assert from.([small], %{"root" => @root}) == nil
+      # Under another name it is a second root disk, which Incus refuses.
+      assert from.([small], %{"disk" => root("3GiB")}) == nil
+    end
+
+    test "of a virtual machine needs the size of its state volume too" do
+      vm = fn device ->
+        effects(%{"type" => "virtual-machine", "devices" => %{"root" => device}})["limits"][
+          "disk_bytes"
+        ]
+      end
+
+      both = Map.put(root("5GiB"), "size.state", "1GiB")
+      assert vm.(both) == 6_442_450_944
+      assert vm.(root("5GiB")) == nil
+      assert vm.(Map.put(@root, "size.state", "1GiB")) == nil
+      assert vm.(%{both | "size.state" => "0"}) == nil
+      assert vm.(%{both | "size" => "7EiB", "size.state" => "7EiB"}) == nil
+      # A container has no such volume.
+      assert disk(%{"root" => both}) == 5_368_709_120
+    end
+
+    test "is in the effects of a prepared create, without a change to the plan", %{root: root} do
+      backend = Backend.start(root)
+      input = %{Backend.input() | "profiles" => ["base"]}
+      prepared = prepare!(backend, input)
+      assert prepared["effects"]["limits"]["disk_bytes"] == 2_147_483_648
+      refute Jason.encode!(prepared["plan"]) =~ "disk_bytes"
+
+      larger = put_in(input["devices"], %{"root" => root("4GiB")})
+      assert prepare!(backend, larger)["effects"]["limits"]["disk_bytes"] == 4_294_967_296
+    end
+
+    test "is known in a plan that sets the key for a waiting size" do
+      # A create applies the size at once. The key is restricted.
+      config = %{"volatile.root.apply_quota" => "true"}
+      effects = effects(%{"config" => config, "devices" => %{"root" => root("5GiB")}})
+      assert effects["limits"]["disk_bytes"] == 5_368_709_120
+      assert [%{"restricted" => true}] = effects["config"]
+    end
+
+    # The digest of this plan as version 0.2.14 computed it.
+    test "leaves the digest of a stored plan valid" do
+      plan = Backend.plan(%{"devices" => %{"root" => root("5GiB")}})
+
+      assert InstancePlan.digest(plan) ==
+               "sha256:71af56c4b9668fcd014f8993a32992a2f9321e7b50fe8293922a40a70dc91bcb"
+    end
+  end
+
+  describe "limits/1" do
+    test "gives an instance the amounts of the plan it was made from", %{root: root} do
+      backend = Backend.start(root)
+      input = %{Backend.input() | "profiles" => ["base"]}
+      prepared = prepare!(backend, input)
+      assert {:ok, _} = submit(prepared, backend)
+      sent = sent(backend)
+
+      instance = %{
+        "name" => "web",
+        "type" => "container",
+        "profiles" => [],
+        # Incus adds keys of its own.
+        "expanded_config" => Map.put(sent["config"], "volatile.uuid", "fixture"),
+        "expanded_devices" => sent["devices"]
+      }
+
+      assert InstancePlan.limits(instance) == prepared["effects"]["limits"]
+
+      assert InstancePlan.limits(instance) ==
+               %{"cpu" => 2, "memory_bytes" => 1_073_741_824, "disk_bytes" => 2_147_483_648}
+    end
+
+    test "takes each instance of one listing", %{root: root} do
+      instance = fn name, disk ->
+        %{
+          "name" => name,
+          "type" => "container",
+          "expanded_config" => %{"limits.cpu" => "1", "limits.memory" => "1GiB"},
+          "expanded_devices" => %{"root" => disk}
+        }
+      end
+
+      listing = [instance.("stated", root("5GiB")), instance.("open", @root)]
+      backend = Backend.start(root, state: %{instances: listing})
+      {:ok, client} = Incus.connect(backend.fixture.connection, backend.fixture.context)
+      {:ok, response} = Incus.call(client, "GetInstances", %{"instance_type" => ""})
+
+      assert Enum.map(
+               response.metadata,
+               &{&1.data["name"], InstancePlan.limits(&1.data)["disk_bytes"]}
+             ) == [{"stated", 5_368_709_120}, {"open", nil}]
+
+      assert Enum.any?(Backend.requests(backend), &(&1.target =~ "/1.0/instances?recursion=1"))
+    end
+
+    test "uses the expanded values, not the instance's own" do
+      instance = %{
+        "type" => "container",
+        "config" => %{},
+        "devices" => %{},
+        "expanded_config" => %{"limits.cpu" => "2"},
+        "expanded_devices" => %{"root" => root("5GiB")}
+      }
+
+      assert InstancePlan.limits(instance) ==
+               %{"cpu" => 2, "memory_bytes" => nil, "disk_bytes" => 5_368_709_120}
+    end
+
+    test "does not know the disk while a new size waits for the next start" do
+      instance = fn config ->
+        InstancePlan.limits(%{
+          "type" => "container",
+          "expanded_config" => config,
+          "expanded_devices" => %{"root" => root("5GiB")}
+        })["disk_bytes"]
+      end
+
+      # Incus looks only at whether the key is there.
+      for value <- ["true", "false"],
+          do: assert(instance.(%{"volatile.root.apply_quota" => value}) == nil)
+
+      assert instance.(%{"volatile.other.apply_quota" => "true"}) == 5_368_709_120
+    end
+
+    test "knows nothing from an answer that is not complete" do
+      unknown = %{"cpu" => nil, "memory_bytes" => nil, "disk_bytes" => nil}
+      config = %{"limits.cpu" => "2", "limits.memory" => "1GiB"}
+      devices = %{"root" => root("5GiB")}
+
+      for instance <- [
+            %{},
+            %{"type" => "container", "config" => config, "devices" => devices},
+            %{"type" => "container", "expanded_config" => config},
+            %{"type" => "container", "expanded_devices" => devices},
+            %{"type" => "container", "expanded_config" => config, "expanded_devices" => nil}
+          ],
+          do: assert(InstancePlan.limits(instance) == unknown)
+
+      # Without the type nobody knows whether there is a state volume.
+      complete = %{"expanded_config" => config, "expanded_devices" => devices}
+
+      assert InstancePlan.limits(complete) ==
+               %{"cpu" => 2, "memory_bytes" => 1_073_741_824, "disk_bytes" => nil}
+    end
+  end
+
+  defp root(size), do: Map.put(@root, "size", size)
+  defp disk(devices), do: effects(%{"devices" => devices})["limits"]["disk_bytes"]
 
   test "a direct create still sends the alias and profile names", %{root: root} do
     backend = Backend.start(root)

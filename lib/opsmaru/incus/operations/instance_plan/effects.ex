@@ -49,8 +49,28 @@ defmodule Opsmaru.Incus.Operations.InstancePlan.Effects do
             "restricted" => {:device, name} in restricted
           }
         end,
-      "limits" => %{"cpu" => cpu(config["limits.cpu"]), "memory_bytes" => memory(config)}
+      "limits" => limits(plan["type"], config, devices)
     }
+  end
+
+  def limits(type, config, devices),
+    do: %{
+      "cpu" => cpu(config["limits.cpu"]),
+      "memory_bytes" => memory(config),
+      "disk_bytes" => disk(type, devices)
+    }
+
+  # Incus marks a changed size that waits for the next start with any value. A
+  # create applies its size at once, so this holds only for an instance that
+  # exists.
+  def existing_limits(type, config, devices) do
+    limits = limits(type, config, devices)
+
+    if Enum.any?(devices, fn {name, device} ->
+         root_disk?(device) and Map.has_key?(config, "volatile.#{name}.apply_quota")
+       end),
+       do: %{limits | "disk_bytes" => nil},
+       else: limits
   end
 
   # A nic can also join a managed network by naming its bridge as `parent`.
@@ -123,7 +143,34 @@ defmodule Opsmaru.Incus.Operations.InstancePlan.Effects do
   # A soft limit can be exceeded while the host has memory to spare.
   defp memory(%{"limits.memory.enforce" => "soft"}), do: nil
 
-  defp memory(%{"limits.memory" => value}) do
+  defp memory(config), do: bytes(config["limits.memory"])
+
+  # Only the root disk is storage that Incus makes for the instance. A size on a
+  # tmpfs limits memory, and a disk with a source uses what exists already.
+  defp disk(type, devices) do
+    with [root] <- devices |> Map.values() |> Enum.filter(&root_disk?/1),
+         size when is_integer(size) <- bytes(root["size"]),
+         state when is_integer(state) <- state_bytes(type, root) do
+      positive(size + state)
+    else
+      _ -> nil
+    end
+  end
+
+  # internal/instance/device.go, IsRootDiskDevice.
+  defp root_disk?(%{"type" => "disk", "path" => "/"} = device),
+    do: Map.get(device, "source", "") == ""
+
+  defp root_disk?(_), do: false
+
+  # A virtual machine has a second volume. Its default size is Incus's own.
+  defp state_bytes("container", _root), do: 0
+  defp state_bytes("virtual-machine", root), do: bytes(root["size.state"])
+  defp state_bytes(_type, _root), do: nil
+
+  defp bytes(nil), do: nil
+
+  defp bytes(value) do
     with [_, amount, unit] <- Regex.run(~r/\A([0-9]+)(.*)\z/s, value),
          %{^unit => factor} <- @units do
       positive(String.to_integer(amount) * factor)
@@ -131,8 +178,6 @@ defmodule Opsmaru.Incus.Operations.InstancePlan.Effects do
       _ -> nil
     end
   end
-
-  defp memory(_), do: nil
 
   # Incus holds amounts as 64-bit integers.
   defp positive(amount), do: if(amount in 1..@max_int64, do: amount)

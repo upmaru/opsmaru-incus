@@ -206,11 +206,13 @@ missing list would add the default profile. The result is the same as that of
 `incus_instance_create`.
 
 The effects are the values a policy evaluates: project, image, type, profile
-names, networks, config keys, devices with their host paths, and the `cpu` and
-`memory_bytes` limits. `prepare/2` marks restricted settings, also those that
-come from a profile. `submit/3` asks `allow_restricted?/3` for all of them and
-passes the expanded create to `authorize/3`. A limit is `nil` when it is
-missing, a percentage or soft.
+names, networks, config keys, devices with their host paths, and the `cpu`,
+`memory_bytes` and `disk_bytes` limits. `prepare/2` marks restricted settings,
+also those that come from a profile. `submit/3` asks `allow_restricted?/3` for
+all of them and passes the expanded create to `authorize/3`. A limit is `nil`
+when no fixed amount is known, for example because it is missing, a percentage
+or soft.
+[More about `disk_bytes`](#disk-size).
 
 What a host has to know:
 
@@ -229,6 +231,38 @@ What a host has to know:
   not notice when one of them changes, and it does not choose a cluster member.
 - **The expanded create has the bounds of direct input.** A profile with a value
   above 16 KiB cannot be planned.
+
+### Disk size
+
+`disk_bytes` is the size that the root disk states, from the last profile or the
+request that names it. **Without a stated size it is `nil`, which means "not
+known".** It is never 0, and never a default of Incus or of the storage pool. A
+virtual machine has a second volume for its state, so its amount is `size` and
+`size.state` together, and `nil` if one of them is missing.
+
+For an instance that exists already, `InstancePlan.limits/1` gives the same three
+amounts. It takes the instance as Incus answers it and sends no request, so one
+listing is enough for a whole project:
+
+```elixir
+{:ok, response} = Incus.call(client, "GetInstances", %{"instance_type" => ""})
+
+for %{data: instance} <- response.metadata,
+    do: {instance["name"], InstancePlan.limits(instance)}
+```
+
+`disk_bytes` is also `nil` while a changed size waits for the next start of the
+instance.
+
+What the amount does not say:
+
+- **Attached volumes are not counted.** They exist before the create. The same
+  goes for `tmpfs:` mounts, which use memory, and for host paths. All of them are
+  in the `devices` of the effects, without a size or a pool.
+- **It is a stated size, not the space in use.** Snapshots can need more.
+- **Not every pool keeps a container to its size.** A `dir` pool does so only if
+  its file system supports project quotas. Neither the plan nor the instance
+  shows this.
 
 ## Results
 

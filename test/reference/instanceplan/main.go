@@ -1,5 +1,5 @@
-// Decodes create requests with the pinned request type and reads memory
-// limits with the pinned parser, for instance_plan_reference_test.exs.
+// Decodes create requests with the pinned request type and reads sizes with
+// the pinned parser, for instance_plan_reference_test.exs.
 package main
 
 import (
@@ -37,7 +37,7 @@ func decode(raw json.RawMessage) request {
 func main() {
 	var input struct {
 		Requests []json.RawMessage `json:"requests"`
-		Memory   []string          `json:"memory"`
+		Sizes    []string          `json:"sizes"`
 	}
 
 	raw, err := os.ReadFile(os.Args[1])
@@ -49,14 +49,14 @@ func main() {
 		requests = append(requests, decode(raw))
 	}
 
-	memory := map[string]*int64{}
-	for _, value := range input.Memory {
-		memory[value] = nil
+	sizes := map[string]*int64{}
+	for _, value := range input.Sizes {
+		sizes[value] = nil
 		size, err := units.ParseByteSizeString(value)
 		if err == nil && size > 0 {
-			memory[value] = &size
+			sizes[value] = &size
 		}
 	}
 
-	fail(json.NewEncoder(os.Stdout).Encode(map[string]any{"requests": requests, "memory": memory}))
+	fail(json.NewEncoder(os.Stdout).Encode(map[string]any{"requests": requests, "sizes": sizes}))
 }
