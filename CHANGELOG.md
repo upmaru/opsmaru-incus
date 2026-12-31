@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.2.15 — 2026-12-31
+
+A plan for a new instance now reports the size of its root disk, or that it is
+not known. So a host can limit disk space before anything is created.
+
+```elixir
+{:opsmaru_incus, "~> 0.2.15"}
+```
+
+**What a host may have to change:** `effects["limits"]` of every plan has the new
+key `disk_bytes`. A host that accepts only the keys it knows has to add it first.
 
 ### Added
 
@@ -9,9 +19,6 @@
   and `memory_bytes`. It is the size that the root disk states. Without one it is
   `nil`, which means "not known", and never 0 or a default. Plans and their
   digests do not change.
-
-  **What a host may have to change:** `effects["limits"]` has this key for every
-  plan. A host that accepts only the keys it knows has to add it first.
 
 - **`InstancePlan.limits/1`** gives the same three amounts for an instance that
   exists already, from the instance as Incus answers it. See "Disk size" in
