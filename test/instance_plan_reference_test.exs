@@ -1,19 +1,20 @@
 defmodule Opsmaru.Incus.InstancePlanReferenceTest do
   @moduledoc """
-  The submitted request against the pinned Go request type, and memory limits
-  against the pinned size parser. That Incus treats an empty profile list as no
-  profiles is read from its source (see the change's design), not tested here.
+  The submitted request against the pinned Go request type, and the limits for
+  memory and disk against the pinned size parser. That Incus treats an empty
+  profile list as no profiles is read from its source (see the change's design),
+  not tested here.
   """
   use ExUnit.Case, async: true
   alias Opsmaru.Incus.Operations.InstancePlan
   alias Opsmaru.TestSupport.{InstancePlanBackend, OperationsFixture}
 
   @driver Path.expand("../.integration/instance-plan-driver", __DIR__)
-  @memory ["1", "1024", "10B", "10 bytes"] ++
-            ["512kB", "2MB", "3GB", "1TB", "1PB", "1EB"] ++
-            ["512KiB", "2MiB", "3GiB", "1TiB", "1PiB", "7EiB"] ++
-            ["0", "0GiB", "8EiB", "10EB", "9223372036854775807", "9223372036854775808"] ++
-            ["50%", "", "GiB", "1 GiB", "1gib", "1.5GiB", "-1GiB", "1GiB\n"]
+  @sizes ["1", "1024", "10B", "10 bytes"] ++
+           ["512kB", "2MB", "3GB", "1TB", "1PB", "1EB"] ++
+           ["512KiB", "2MiB", "3GiB", "1TiB", "1PiB", "7EiB"] ++
+           ["0", "0GiB", "8EiB", "10EB", "9223372036854775807", "9223372036854775808"] ++
+           ["50%", "", "GiB", "1 GiB", "1gib", "1.5GiB", "-1GiB", "1GiB\n"]
 
   setup do
     {output, status} =
@@ -49,7 +50,7 @@ defmodule Opsmaru.Incus.InstancePlanReferenceTest do
     sent = Jason.decode!(post.body)
 
     assert [planned, without] =
-             native(root, %{"requests" => [sent, Map.delete(sent, "profiles")], "memory" => []})[
+             native(root, %{"requests" => [sent, Map.delete(sent, "profiles")], "sizes" => []})[
                "requests"
              ]
 
@@ -64,12 +65,16 @@ defmodule Opsmaru.Incus.InstancePlanReferenceTest do
     assert Map.take(planned["forwarded"]["source"], Map.keys(sent["source"])) == sent["source"]
   end
 
-  test "memory limits are read as the pinned parser reads them", %{root: root} do
-    native = native(root, %{"requests" => [], "memory" => @memory})["memory"]
+  test "memory and disk sizes are read as the pinned parser reads them", %{root: root} do
+    native = native(root, %{"requests" => [], "sizes" => @sizes})["sizes"]
 
-    for value <- @memory do
-      plan = InstancePlanBackend.plan(%{"config" => %{"limits.memory" => value}})
-      assert InstancePlan.effects(plan)["limits"]["memory_bytes"] == native[value], value
+    for value <- @sizes do
+      disk = %{"type" => "disk", "path" => "/", "pool" => "default", "size" => value}
+      config = %{"limits.memory" => value}
+      plan = InstancePlanBackend.plan(%{"config" => config, "devices" => %{"root" => disk}})
+      limits = InstancePlan.effects(plan)["limits"]
+      assert limits["memory_bytes"] == native[value], value
+      assert limits["disk_bytes"] == native[value], value
     end
 
     assert Enum.count(native, fn {_, bytes} -> bytes end) == 17
